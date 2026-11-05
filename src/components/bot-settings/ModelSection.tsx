@@ -70,8 +70,9 @@ function KeepWarmRow({ bot, workspaceOn, onChange }: { bot: Bot; workspaceOn: bo
   );
 }
 
-// 胡扯AI 定制：备用模型固定展示内置渠道(openaiCompat)一行——无序号、无模型切换下拉、无「添加AI...」入口。
-// 链为空时兜底展示内置实例的默认模型（纯展示，不写数据）；兜底行的删除按钮为无操作。
+// 胡扯AI 定制：备用模型固定展示内置渠道(openaiCompat)一行——无序号、无「添加AI...」入口。
+// 模型列保留下拉，但选项只来自内置渠道(openaiCompat)的模型列表。
+// 链为空时兜底展示内置实例的默认模型（纯展示，不写数据）；兜底行删按钮为无操作，切换模型时才真正写入数据。
 // 原有的多渠道添加/选择逻辑（taken/offeredBy/freeModel/available/add/modelsOf）已移除，见 git 历史。
 const FALLBACK_INSTANCE_ID = "openaiCompat";
 
@@ -79,12 +80,14 @@ export function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback
   const { state } = useStore();
   const chain = bot.fallback ?? [];
   const nameOf = (instanceId: string) => state.instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
-  const labelOf = (entry: NonNullable<Bot["fallback"]>[number]) =>
-    state.instances.find((candidate) => candidate.instanceId === entry.instanceId)?.models.options
-      .find((option) => option.id === entry.model)?.label ?? entry.model;
   const builtIn = state.instances.find((instance) => instance.instanceId === FALLBACK_INSTANCE_ID && instance.snapshot.state === "available");
+  const modelOptions = builtIn?.models.options.filter((option) => !option.orgBlocked) ?? [];
   const display: NonNullable<Bot["fallback"]> = chain.length > 0 ? chain
     : builtIn ? [{ instanceId: builtIn.instanceId, model: builtIn.models.default }] : [];
+  const pick = (entry: NonNullable<Bot["fallback"]>[number], index: number, model: string) => {
+    if (chain.length > 0) onChange(chain.map((candidate, at) => at === index ? { ...candidate, model } : candidate));
+    else onChange([{ instanceId: entry.instanceId, model }]);
+  };
 
   return (
     <div className="rounded-xl bg-card p-4">
@@ -97,7 +100,12 @@ export function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback
           {display.map((entry, index) => (
             <li key={index} className="flex items-center gap-2 rounded-lg bg-inset px-3 py-1.5 text-[13px]">
               <span className="min-w-0 flex-1 truncate text-ink">{nameOf(entry.instanceId)}</span>
-              <span className="shrink-0 text-ink-secondary">{labelOf(entry)}</span>
+              <Select size="sm" className="max-w-[45%] shrink-0" value={entry.model}
+                aria-label={t("model.fallback.model", { name: nameOf(entry.instanceId) })}
+                onChange={(event) => pick(entry, index, event.target.value)}>
+                {modelOptions.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+                {!modelOptions.some((model) => model.id === entry.model) && <option value={entry.model} disabled>{entry.model}</option>}
+              </Select>
               <button
                 type="button"
                 onClick={() => { if (chain.length > 0) onChange(chain.filter((_, at) => at !== index)); }}
