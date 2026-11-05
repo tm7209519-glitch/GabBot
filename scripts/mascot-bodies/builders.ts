@@ -130,6 +130,31 @@ function buildRoundedBox(w: number, h: number, radius: number): string {
 }
 
 /**
+ * 胡扯AI 的 H 造型：两条竖杠 + 中间横杠，脸放在横杠中央。
+ * 参数：barW = 竖杠宽，crossH = 横杠高（整体 200×200）。
+ */
+function buildH(barW: number, crossH: number): string {
+  const crossTop = 100 - crossH / 2
+  const crossBottom = 100 + crossH / 2
+  const innerLeft = barW            // 左竖杠内侧
+  const innerRight = 200 - barW     // 右竖杠内侧
+  return new Path()
+    .moveTo(0, 0)
+    .lineTo(innerLeft, 0)
+    .lineTo(innerLeft, crossTop)
+    .lineTo(innerRight, crossTop)
+    .lineTo(innerRight, 0)
+    .lineTo(200, 0)
+    .lineTo(200, 200)
+    .lineTo(innerRight, 200)
+    .lineTo(innerRight, crossBottom)
+    .lineTo(innerLeft, crossBottom)
+    .lineTo(innerLeft, 200)
+    .lineTo(0, 200)
+    .close()
+}
+
+/**
  * Blob Studio's `blob`: a circle whose radius breathes around the turn, drawn as
  * quadratics through the midpoints between successive samples. Each quadratic
  * becomes its exact cubic, so the curve is unchanged, not re-fitted.
@@ -257,6 +282,7 @@ export const BODY_DEFS: BodyDef[] = [
   // A face-fit constraint, not taste: at the classic 0.42 the notches pinch the
   // star to a 50-unit inscribed circle, and the smallest face clamps every body.
   { id: "star", name: "Star", d: buildStar(196, 196, 5, 0.55), viewBox: [0, 0, 200, 200] },
+  { id: "h", name: "H", d: buildH(40, 110), viewBox: [0, 0, 200, 200] },
 ]
 
 export const BODY_IDS: string[] = BODY_DEFS.map(s => s.id)

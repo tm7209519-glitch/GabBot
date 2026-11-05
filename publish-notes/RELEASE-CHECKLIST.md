@@ -12,20 +12,21 @@ Apache 2.0 不授权商标，OpenMausBot / MausBot 名称与吉祥物是 Supamau
 
 | 事项 | 文件 | 当前状态 |
 |---|---|---|
-| 产品名 | `src/lib/brand.ts` → `PRODUCT_NAME` / `DEFAULT_BRAND.name` | ✅ 已改 `GabBot` |
-| 应用 ID | `electron-builder.yml` → `appId: com.gabbot.app` | ✅ 已改 |
-| 打包名 | `electron-builder.yml` → `productName` / `artifactName`（含 dmg/nsis 段） | ✅ 已改 `GabBot` |
+| 产品名 | `src/lib/brand.ts` → `PRODUCT_NAME` / `DEFAULT_BRAND.name` | ✅ 已改 `HC Bot` |
+| 应用 ID | `electron-builder.yml` → `appId: com.hcbot.app` | ✅ 已改 |
+| 打包名 | `electron-builder.yml` → `productName` / `artifactName`（含 dmg/nsis 段） | ✅ 已改 `HC Bot`（产物文件名用 `HCBot-*`，不带空格） |
 | URL scheme | `electron-builder.yml` → `protocols.schemes: [openmausbot]` | ⏸️ **保留 `openmausbot`**（协议名，牵涉 37 文件含 vendor，改了会断握手，见下注） |
-| npm 包名 | `package.json` → `name` / `desktopName` / `author` | ✅ 已改 `gabbot` |
+| npm 包名 | `package.json` → `name` / `desktopName` / `author` | ✅ 已改 `hcbot` |
 | 吉祥物图片 | `build/` 目录（.png / .svg） | ❌ 未替换 |
 | macOS 语音/录音子应用 | `electron-builder.yml` → `OpenMausBot Speech.app` / `OpenMausBot Recorder.app`（真实资源目录，需连带重命名） | ❌ 待改 |
 | macOS 权限描述文案 | `electron-builder.yml` → `NSMicrophoneUsageDescription` 等 5 处 "OpenMausBot uses…" | ❌ 待改 |
 | Linux 可执行名/vendor/apparmor | `electron-builder.yml` → `executableName: openmausbot`、`vendor: OpenMausBot`、`linux-openmausbot-browser.apparmor` | ❌ 待改 |
 | 许可证文件命名 | `electron-builder.yml` → `licenses/OpenMausBot-LICENSE.txt` / `NOTICE.txt`（打包时生成） | ❌ 待改 |
 
-**建议品牌名**：`GabBot`（英文易记），中文「胡扯 AI」。
+**品牌名**：`HC Bot`（人类可读处带空格；文件/协议级标识用 `HCBot` / `hcbot`），中文「胡扯 AI」。
+GitHub 仓库名当前仍为 `GabBot`（publish repo 与 package.json 的 homepage/repository 暂指向真名）；若在 GitHub 上改名，需同步改 `electron-builder.yml` publish.repo 与 `package.json` 两处 URL（GitHub 会自动重定向旧名，但发布配置以真名为准）。
 
-> **注：URL scheme `openmausbot://` 为什么保留**——它是协议级标识，散落在 37 个文件里（含第三方 vendor `electron-updater.cjs`、`app === "openmausbot"` 的握手校验、deep link 前缀等）。改名会导致客户端/服务端握手失败、deep link 失效，且 rebase 冲突爆炸。产品显示名用 GabBot，协议名保持 openmausbot 兼容，是代价最低的方案。
+> **注：URL scheme `openmausbot://` 为什么保留**——它是协议级标识，散落在 37 个文件里（含第三方 vendor `electron-updater.cjs`、`app === "openmausbot"` 的握手校验、deep link 前缀等）。改名会导致客户端/服务端握手失败、deep link 失效，且 rebase 冲突爆炸。产品显示名用 HC Bot，协议名保持 openmausbot 兼容，是代价最低的方案。
 
 ---
 
@@ -61,6 +62,24 @@ Apache 2.0 不授权商标，OpenMausBot / MausBot 名称与吉祥物是 Supamau
 | 隐藏「模型引擎」入口 | `src/components/SettingsModal.tsx` → `availableSections` 过滤 `engines` | ✅ 已隐藏 |
 | 隐藏「API keys」入口 | 同上，过滤 `connections` | ✅ 已隐藏 |
 | 锁定模型切换（可选） | 聊天输入框附近的 `ModelPicker` 组件 | ⏳ 待定：是否只允许用 DeepSeek 一个模型、不给切换 |
+| 吉祥物造型改 H | `scripts/mascot-bodies/builders.ts`（新增 `buildH` 形状）→ `pnpm gen:bodies` 烘焙 | ⏳ 进行中：验证 H 能否容纳表情脸 |
+
+---
+
+## 4b. 吉祥物 H 造型（进行中）
+
+- 吉祥物 = 身体形状 + 表情脸（眼睛+嘴），body 是 SVG path，源在 `scripts/mascot-bodies/builders.ts`，烘焙产物 `shared/mascot-bodies.ts`（生成文件，勿手改）。
+- **直接改不用作图**：加一个 `buildH()` 函数（画 H 的 cubic path），跑 `pnpm gen:bodies`。
+- **硬约束**：生成器强制「25 种表情都不许被 H 形状裁切」，否则非零退出。H 两竖杠窄、只有横杠能放脸，脸会被缩放。当前验证中。
+| 吉祥物造型改 H | `scripts/mascot-bodies/builders.ts`（新增 H 形状）→ `pnpm gen:bodies` 烘焙 | ⏳ 进行中：验证 H 能否容纳表情脸 |
+
+---
+
+## 4b. 吉祥物 H 造型（进行中）
+
+- 吉祥物 = 身体形状 + 表情脸（眼睛+嘴），body 是 SVG path，定义在 `scripts/mascot-bodies/builders.ts`，烘焙产物 `shared/mascot-bodies.ts`（生成文件，勿手改）。
+- H 造型的难点：H 两竖杠窄、只有横杠能放脸，生成器强制「25 种表情都不许裁切」，脸可能塞不下或太小。
+- 方案：新增 `h` body（id="h"），或替换默认 `cursor`（箭头）。见开发对话。
 
 ---
 

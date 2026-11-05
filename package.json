@@ -1,5 +1,5 @@
 {
-  "name": "gabbot",
+  "name": "hcbot",
   "private": true,
   "version": "0.1.173",
   "description": "胡扯 AI - a local-first chat app for running a team of AI agents.",
@@ -13,7 +13,7 @@
     "email": "tm7209519-glitch@users.noreply.github.com"
   },
   "license": "Apache-2.0",
-  "desktopName": "com.gabbot.app.desktop",
+  "desktopName": "com.hcbot.app.desktop",
   "type": "module",
   "main": "electron/main.mjs",
   "engines": {

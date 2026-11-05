@@ -18,6 +18,8 @@ import { fieldFromMask, largestInscribedCircle, type Sdf } from "./mascot-bodies
 import { buildClouds, maxScaleAt, report } from "./mascot-bodies/solve.ts"
 
 const DEFAULT_ID = "cursor"
+/** 胡扯AI 定制：新 bot 的默认吉祥物造型（H），锚点仍用 cursor 决定脸缩放基准。 */
+const DEFAULT_BODY_ID = "h"
 
 /** The avatar renders every expression facing forward, which zeroes the authored gaze. */
 const LOOK_AROUND = 0
@@ -229,7 +231,7 @@ export interface MascotBody {
 }
 
 /** The shipped mascot, and the fallback for any unrecognised value. */
-export const DEFAULT_MASCOT_BODY: MascotBodyId = ${quote(DEFAULT_ID)};
+export const DEFAULT_MASCOT_BODY: MascotBodyId = ${quote(DEFAULT_BODY_ID)};
 
 export const MASCOT_BODIES: Record<MascotBodyId, MascotBody> = {
 ${entries}
@@ -324,7 +326,7 @@ enum MausBodies {
     static let order: [String] = [${order}]
 
     /// The shipped mascot, and the fallback for any unrecognised value.
-    static let defaultID = "cursor"
+    static let defaultID = ${swiftQuote(DEFAULT_BODY_ID)}
 
     static let all: [String: Body] = [
 ${entries}
@@ -412,7 +414,7 @@ internal object MausBodies {
     val order: List<String> = listOf(${order})
 
     /** The shipped mascot, and the fallback for any unrecognised value. */
-    const val DEFAULT_ID: String = "cursor"
+    const val DEFAULT_ID: String = ${quote(DEFAULT_BODY_ID)}
 
     val all: Map<String, Body> = mapOf(
 ${entries}
