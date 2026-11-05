@@ -130,28 +130,59 @@ function buildRoundedBox(w: number, h: number, radius: number): string {
 }
 
 /**
- * 胡扯AI 的 H 造型：两条竖杠 + 中间横杠，脸放在横杠中央。
- * 参数：barW = 竖杠宽，crossH = 横杠高（整体 200×200）。
+ * 胡扯AI 的 H 造型（圆角版）：两条竖杠 + 中间横杠，所有角用 quarterTo 圆角。
+ * barW = 竖杠宽（两侧各35→内宽130），crossH = 横杠高（120→y=40到160），r = 圆角半径。
+ * 中心点 (100,100)，脸天然居中。
  */
-function buildH(barW: number, crossH: number): string {
+function buildH(barW: number, crossH: number, r: number): string {
   const crossTop = 100 - crossH / 2
   const crossBottom = 100 + crossH / 2
-  const innerLeft = barW            // 左竖杠内侧
-  const innerRight = 200 - barW     // 右竖杠内侧
-  return new Path()
-    .moveTo(0, 0)
-    .lineTo(innerLeft, 0)
-    .lineTo(innerLeft, crossTop)
-    .lineTo(innerRight, crossTop)
-    .lineTo(innerRight, 0)
-    .lineTo(200, 0)
-    .lineTo(200, 200)
-    .lineTo(innerRight, 200)
-    .lineTo(innerRight, crossBottom)
-    .lineTo(innerLeft, crossBottom)
-    .lineTo(innerLeft, 200)
-    .lineTo(0, 200)
-    .close()
+  const innerLeft = barW
+  const innerRight = 200 - barW
+  const p = new Path()
+  // 顺时针从左上角圆角起点开始
+  // 外轮廓顶部
+  p.moveTo(r, 0)
+  p.lineTo(200 - r, 0)
+  // 右上外角
+  p.quarterTo(200, 0, 200, r)
+  // 右竖杠外侧，向下到横杠顶部内侧转角
+  p.lineTo(200, crossTop - r)
+  p.quarterTo(200, crossTop, 200 - r, crossTop)
+  // 横杠顶部，向左到内侧转角
+  p.lineTo(innerRight + r, crossTop)
+  p.quarterTo(innerRight, crossTop, innerRight, crossTop + r)
+  // 横杠右侧，向下
+  p.lineTo(innerRight, crossBottom - r)
+  p.quarterTo(innerRight, crossBottom, innerRight + r, crossBottom)
+  // 横杠底部，向右到外侧转角
+  p.lineTo(200 - r, crossBottom)
+  p.quarterTo(200, crossBottom, 200, crossBottom + r)
+  // 右竖杠外侧，向下
+  p.lineTo(200, 200 - r)
+  // 右下外角
+  p.quarterTo(200, 200, 200 - r, 200)
+  // 底部
+  p.lineTo(r, 200)
+  // 左下外角
+  p.quarterTo(0, 200, 0, 200 - r)
+  // 左竖杠外侧，向上
+  p.lineTo(0, crossBottom + r)
+  p.quarterTo(0, crossBottom, r, crossBottom)
+  // 横杠底部内侧，向右
+  p.lineTo(innerLeft - r, crossBottom)
+  p.quarterTo(innerLeft, crossBottom, innerLeft, crossBottom - r)
+  // 横杠左侧，向上
+  p.lineTo(innerLeft, crossTop + r)
+  p.quarterTo(innerLeft, crossTop, innerLeft - r, crossTop)
+  // 横杠顶部内侧，向左
+  p.lineTo(r, crossTop)
+  p.quarterTo(0, crossTop, 0, crossTop - r)
+  // 左竖杠外侧，向上
+  p.lineTo(0, r)
+  // 左上外角
+  p.quarterTo(0, 0, r, 0)
+  return p.close()
 }
 
 /**
@@ -282,7 +313,7 @@ export const BODY_DEFS: BodyDef[] = [
   // A face-fit constraint, not taste: at the classic 0.42 the notches pinch the
   // star to a 50-unit inscribed circle, and the smallest face clamps every body.
   { id: "star", name: "Star", d: buildStar(196, 196, 5, 0.55), viewBox: [0, 0, 200, 200] },
-  { id: "h", name: "H", d: buildH(40, 110), viewBox: [0, 0, 200, 200] },
+  { id: "h", name: "H", d: buildH(35, 120, 12), viewBox: [0, 0, 200, 200] },
 ]
 
 export const BODY_IDS: string[] = BODY_DEFS.map(s => s.id)
