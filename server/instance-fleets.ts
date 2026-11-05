@@ -38,7 +38,12 @@ export const DEFAULT_FLEET: InstanceConfigMap = {
   chatgpt: { driver: "codex", displayName: "ChatGPT plan", config: { authMode: "chatgpt-plan" } },
   antigravity: { driver: "antigravityAgent" },
   opencodeGo: { driver: "opencodeGo" },
-  openaiCompat: { driver: "openai-compat" },
+  openaiCompat: {
+    driver: "openai-compat",
+    displayName: "胡扯 AI",
+    icon: { kind: "preset", preset: "deepseek" },
+    config: { url: "http://127.0.0.1:3065/v1", model: "DeepSeek-V4.1-Flash" },
+  },
   mistral: { driver: "mistral" },
   mistralVibe: { driver: "mistralVibeAgent" },
   cerebras: { driver: "cerebras" },

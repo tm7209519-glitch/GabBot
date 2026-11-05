@@ -3,6 +3,8 @@
 > 本仓库是基于 [milind-soni/OpenMausBot](https://github.com/milind-soni/OpenMausBot) 的二次开发 fork。
 > 目标：**只改样式与插件、尽量不碰核心，同时持续跟进官方更新**。
 > 本文档是每次开发前必读的开发要求。任何改动前先对照第 4 节判断自己该落在哪一层。
+>
+> 📋 **正式发布前**，请对照 [`publish-notes/RELEASE-CHECKLIST.md`](publish-notes/RELEASE-CHECKLIST.md) 逐条配置（品牌改名、模型 URL、key、更新源等）。
 
 ---
 
