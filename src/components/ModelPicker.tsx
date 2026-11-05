@@ -292,7 +292,10 @@ export function ModelPicker({
   const refocusAfterPick = useRefocusAfterPick(menuRef, open, selection, query);
   const instances = withTypedModels(state.instances, selection, query);
   const active = instances.find((instance) => instance.instanceId === selection.instanceId);
-  const pickerInstances = configuredModelInstances(instances, selection.instanceId);
+  // 胡扯AI 定制：模型选择器只暴露内置渠道(openaiCompat)，过滤掉 codex/chatgpt/opencodeGo 等其他可用实例。
+  // 这样左侧引擎栏和底部管理入口自动只剩一个、被上方 length>1 条件隐藏，无需再单独删 UI。
+  const pickerInstances = configuredModelInstances(instances, selection.instanceId)
+    .filter((instance) => instance.instanceId === "openaiCompat");
   const selectedVariantLabel = selection.variant === undefined ? undefined : variantLabel(
     active?.models.options.find((option) => option.id === selection.model)?.variants?.find((option) => option.id === selection.variant)
       ?? { id: selection.variant, label: selection.variant },
