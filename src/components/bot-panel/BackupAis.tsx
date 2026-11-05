@@ -109,7 +109,10 @@ function BackupChooser({ bot, current, exclude, onPick, label, title, buttonRef,
   };
 
   const menuFor = () => {
-    const listed = configuredModelInstances(state.instances, current?.instanceId).flatMap((instance) => {
+    // 胡扯AI 定制：只保留内置渠道(openaiCompat)，隐藏其他外部引擎的模型选项
+    const listed = configuredModelInstances(state.instances, current?.instanceId)
+      .filter((instance) => instance.instanceId === "openaiCompat")
+      .flatMap((instance) => {
       const options = instance.models.options.filter((option) => !exclude.has(modelKey(instance.instanceId, option.id)));
       if (options.length === instance.models.options.length) return [instance];
       return options.length ? [{ ...instance, models: { ...instance.models, options } }] : [];
