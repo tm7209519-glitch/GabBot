@@ -109,7 +109,7 @@ export class ChatToolCalls {
     if (value === undefined || value === null) return;
     if (!Array.isArray(value)) throw new ChatProtocolError("provider returned invalid tool_calls");
     // Streamed continuation chunks may repeat a field as null, or as "" (DashScope/Qwen sends the id only on a call's
-    // first chunk).
+    // first chunk). 胡扯AI 定制：DeepSeek 等兼容端点同样用 "" 代替 undefined/null，故此处一并放行。
     const omitted = (field: unknown) => field === undefined || (streaming && (field === null || field === ""));
     for (const [position, raw] of value.entries()) {
       const delta = object(raw);
@@ -118,7 +118,7 @@ export class ChatToolCalls {
         throw new ChatProtocolError("provider returned an invalid tool-call index");
       }
       const call = this.calls.get(Number(index)) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
-      if (!omitted(delta.type) && delta.type !== "function" && delta.type !== "") throw new ChatProtocolError("unsupported tool-call type");
+      if (!omitted(delta.type) && delta.type !== "function") throw new ChatProtocolError("unsupported tool-call type");
       if (!omitted(delta.id)) {
         if (typeof delta.id !== "string" || !delta.id || delta.id.length > 256 || (call.id && call.id !== delta.id)) {
           throw new ChatProtocolError("provider changed or omitted a tool-call ID");
