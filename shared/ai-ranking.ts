@@ -19,6 +19,7 @@ export const AI_TEST_REASONS = [
 export type AiTestReason = (typeof AI_TEST_REASONS)[number];
 
 const TIERS: Readonly<Record<string, number>> = {
+  "openai-compat": -1, // 胡扯AI 定制：内置模型最高优先级，确保开箱即选
   claudeAgent: 0,
   codex: 1,
   geminiAgent: 2,
