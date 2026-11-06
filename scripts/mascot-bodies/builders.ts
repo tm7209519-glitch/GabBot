@@ -313,7 +313,8 @@ export const BODY_DEFS: BodyDef[] = [
   // A face-fit constraint, not taste: at the classic 0.42 the notches pinch the
   // star to a 50-unit inscribed circle, and the smallest face clamps every body.
   { id: "star", name: "Star", d: buildStar(196, 196, 5, 0.55), viewBox: [0, 0, 200, 200] },
-  { id: "h", name: "H", d: buildH(35, 120, 12), viewBox: [0, 0, 200, 200] },
+  // 胡扯AI 定制：barW=30 让横杠更宽(140)，脸更居中
+  { id: "h", name: "H", d: buildH(30, 120, 12), viewBox: [0, 0, 200, 200] },
 ]
 
 export const BODY_IDS: string[] = BODY_DEFS.map(s => s.id)
