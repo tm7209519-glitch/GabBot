@@ -46,3 +46,6 @@ deploy/podman/.env.*
 
 # WorkBuddy agent working files
 .workbuddy/
+
+# 开发数据目录（后端 OMB_DATA_DIR 指向项目内，避免 Vite 监听 + 误提交）
+.tmp-dev-data/
