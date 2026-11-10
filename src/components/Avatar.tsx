@@ -5,18 +5,16 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { cn } from "@/lib/cn";
-import { avatarMarks, type AvatarKind } from "@/lib/avatar-marks";
-import { CHROME_EYES, CHROME_GRADIENT, MAUS_COLORS, type MausColor, type MausMotion, type MausState } from "@/lib/mascot";
+import { CHROME_EYES, CHROME_GRADIENT, MAUS_COLORS, mascotAccessoryFor, mascotTextureFor, type MausColor, type MausMotion, type MausState } from "@/lib/mascot";
 import { CursorAvatar, type CursorAvatarHandle } from "./CursorAvatar";
-import { ACTIVE_STATES } from "./mascot-motion";
 import { avatarCropRadius, botAvatarProfile, clampAvatarFocus, clampAvatarZoom, mascotFaceInk, type BotAvatarCrop, type MascotFaceColor } from "../../shared/bot-avatar";
 import { MASCOT_BODIES, botMascotBody } from "../../shared/mascot-bodies";
-import { isCarvedBody, type BotBodyId } from "../../shared/bot-body";
-import { useFestivalDress, wornBody } from "@/lib/festival-dress";
-import { t } from "@/lib/i18n";
+import { isHalloweenBody, type BotBodyId } from "../../shared/bot-body";
+import { useHalloweenDressed, wornBody } from "@/lib/halloween-dress";
 import { CarvedAvatar } from "./CarvedAvatar";
 import { steelBodyImage } from "@/lib/steel-body";
 
@@ -66,16 +64,13 @@ const gradientFor = (color: MausColor): [string, string, string] => {
   return [mix(fill, "#ffffff", 0.55), fill, mix(fill, "#000000", 0.42)];
 };
 
-const roomGradients = new Map<MausColor, [string, string, string]>();
-
-/** One array per colour, so a memoised mascot drawn with it does not draw again. */
 export function roomAvatarGradient(color: MausColor): [string, string, string] {
-  let gradient = roomGradients.get(color);
-  if (!gradient) {
-    const fill = `var(--identity-${color})`;
-    roomGradients.set(color, (gradient = [`color-mix(in srgb, ${fill} 82%, #ffffff)`, fill, `color-mix(in srgb, ${fill} 82%, #000000)`]));
-  }
-  return gradient;
+  const fill = `var(--identity-${color})`;
+  return [
+    `color-mix(in srgb, ${fill} 82%, #ffffff)`,
+    fill,
+    `color-mix(in srgb, ${fill} 82%, #000000)`,
+  ];
 }
 
 export type MausAvatarHandle = CursorAvatarHandle;
@@ -97,18 +92,18 @@ export type MausAvatarProps = {
   forward?: boolean;
   lookAround?: number;
   trackPointer?: boolean;
-  /** Left out, the mascot moves only while its state is an activity or a beat plays; at rest it holds still until the pointer comes near. */
   animated?: boolean;
   bodyId?: BotBodyId;
   gradient?: [string, string, string];
   faceColor?: MascotFaceColor | null;
-  /** Whose face this is; a decorative mascot has none. */
-  kind?: AvatarKind;
+  texture?: string | null;
+  accessory?: string | null;
+  faceScale?: number;
 };
 
 function MausAvatarComponent(props: MausAvatarProps, ref: React.Ref<MausAvatarHandle>) {
-  const { bodyId, color, size, state, motion, motionKey, gaze, trackPointer, animated, label, kind } = props;
-  if (isCarvedBody(bodyId)) {
+  const { bodyId, color, size, state, motion, motionKey, gaze, trackPointer, animated, label } = props;
+  if (isHalloweenBody(bodyId)) {
     return (
       <CarvedAvatar
         ref={ref}
@@ -123,7 +118,6 @@ function MausAvatarComponent(props: MausAvatarProps, ref: React.Ref<MausAvatarHa
         trackPointer={trackPointer}
         animated={animated}
         label={label}
-        kind={kind}
       />
     );
   }
@@ -148,11 +142,13 @@ function GradientAvatarComponent(
     forward = true,
     lookAround,
     trackPointer = true,
-    animated,
+    animated = true,
     bodyId,
     gradient,
     faceColor,
-    kind,
+    texture,
+    accessory,
+    faceScale,
   }: MausAvatarProps,
   ref: React.Ref<MausAvatarHandle>,
 ) {
@@ -168,7 +164,7 @@ function GradientAvatarComponent(
 
   const [motionState, setMotionState] = useState<MausState | null>(null);
   useEffect(() => {
-    if (motion === "none" || animated === false) return;
+    if (motion === "none" || !animated) return;
     const beat = MOTION_FACE[motion];
     if (!beat) return;
     if (beat.blink) inner.current?.blink();
@@ -179,11 +175,23 @@ function GradientAvatarComponent(
     return () => clearTimeout(timer);
   }, [motion, motionKey, animated]);
 
-  const live = animated ?? (ACTIVE_STATES.has(state) || motionState !== null);
+  const [pointer, setPointer] = useState({ x: 0, y: 0 });
+  const range = forward ? POINTER_GAZE.forward : POINTER_GAZE.authored;
+  const onPointerMove = (event: ReactPointerEvent<HTMLSpanElement>) => {
+    if (!trackPointer || !animated) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    setPointer({
+      x: Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width) * 2 - 1)) * range,
+      y: Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height) * 2 - 1)) * range,
+    });
+  };
+  const onPointerLeave = () => setPointer({ x: 0, y: 0 });
+
   return (
     <span
-      {...avatarMarks(kind, "mascot")}
       className="inline-flex shrink-0"
+      onPointerMove={trackPointer && animated ? onPointerMove : undefined}
+      onPointerLeave={trackPointer && animated ? onPointerLeave : undefined}
     >
       <CursorAvatar
         ref={inner}
@@ -196,14 +204,16 @@ function GradientAvatarComponent(
         eyeColor={faceInk ?? (chrome ? CHROME_EYES : undefined)}
         title={label ?? null}
         lookAround={lookAround ?? (forward ? 0 : 1)}
-        gaze={gaze}
+        gaze={{ x: (gaze?.x ?? 0) + pointer.x, y: (gaze?.y ?? 0) + pointer.y }}
         turn={turn}
         spring={spring}
         eyeScale={eyeScale}
         showMouth={showMouth}
         mouthStroke={mouthStroke}
-        resting={!live}
-        pointerGaze={trackPointer ? (forward ? POINTER_GAZE.forward : POINTER_GAZE.authored) : 0}
+        paused={!animated}
+        texture={texture ?? null}
+        accessory={accessory ?? null}
+        faceScale={faceScale}
       />
     </span>
   );
@@ -245,7 +255,7 @@ export function resolveBotAvatarOutcome(params: {
 
 export function BotAvatar({ bot, size = 44, label, readable = false, ...mascotProps }: BotAvatarProps) {
   const profile = botAvatarProfile(bot);
-  const festival = useFestivalDress();
+  const dressed = useHalloweenDressed();
   const [imageFailed, setImageFailed] = useState(false);
 
   useEffect(() => setImageFailed(false), [profile.avatarUrl]);
@@ -257,16 +267,24 @@ export function BotAvatar({ bot, size = 44, label, readable = false, ...mascotPr
   });
 
   if (outcome !== "flatImage") {
+    const bodyId = wornBody(bot.mascotBody, bot.color, dressed);
+    // 胡扯AI 定制：头顶件要横跨整个头，窄体型（箭头/盾牌/星形）装不下，帽檐会探出轮廓后
+    // 白对白消失。用身体自己烘焙的脸部余量判断，装不下就退到贴脸件。
+    // 万圣节身体没有这份余量数据（它们的轮廓是雕出来的，本来也不该顶帽子），一律按「装不下」算。
+    const headroom = isHalloweenBody(bodyId)
+      ? 1
+      : (MASCOT_BODIES[bodyId as keyof typeof MASCOT_BODIES]?.maxFaceZoom ?? 1);
     return (
       <MausAvatar
-        bodyId={wornBody(bot.mascotBody, bot.color, festival)}
+        bodyId={bodyId}
         {...mascotProps}
         color={bot.color}
         faceColor={bot.mascotFaceColor}
         gradient={readable ? roomAvatarGradient(bot.color) : undefined}
         size={size}
         label={label ?? bot.name}
-        kind="bot"
+        texture={mascotTextureFor(bot.name, bot.color)}
+        accessory={mascotAccessoryFor(bot.name, bot.color, headroom)}
       />
     );
   }
@@ -278,13 +296,12 @@ export function BotAvatar({ bot, size = 44, label, readable = false, ...mascotPr
   const origin = `${focusX * 100}% ${focusY * 100}%`;
   return (
     <span
-      {...avatarMarks("bot", "picture")}
       className="relative block shrink-0 overflow-hidden bg-raised"
       style={{ width: size, height: size, borderRadius: radius }}
     >
       <img
         src={profile.avatarUrl}
-        alt={label ?? (bot.name ? t("avatar.alt", { name: bot.name }) : t("avatar.altFallback"))}
+        alt={label ?? (bot.name ? `${bot.name} avatar` : "Bot avatar")}
         width={size}
         height={size}
         draggable={false}
@@ -321,11 +338,10 @@ export function InitialsAvatar({
   // A picture that is gone (a restored backup carries the address, not the file) falls back to the initials.
   const [failed, setFailed] = useState<string | null>(null);
   if (avatarUrl && failed !== avatarUrl) {
-    return <img {...avatarMarks("person", "picture")} src={avatarUrl} alt="" onError={() => setFailed(avatarUrl)} className={cn("shrink-0 rounded-full object-cover", className)} style={{ width: size, height: size }} />;
+    return <img src={avatarUrl} alt="" onError={() => setFailed(avatarUrl)} className={cn("shrink-0 rounded-full object-cover", className)} style={{ width: size, height: size }} />;
   }
   return (
     <div
-      {...avatarMarks("person", "initials")}
       className={cn("flex shrink-0 items-center justify-center rounded-full bg-raised text-ink-secondary font-medium", className)}
       style={{ width: size, height: size, fontSize: fontSize ?? size * 0.38 }}
     >

@@ -2,6 +2,8 @@ import { Users } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { SidebarDensity } from "@/lib/sidebar-preferences";
 import type { Bot } from "@/state/store";
+import { stateForBot } from "@/lib/mascot";
+import { usePrefersReducedMotion } from "./mascot-clock";
 import { BotAvatar } from "./Avatar";
 
 const slotFor = (density: SidebarDensity, large: boolean) => density === "icons" ? "size-12" : large ? "size-9" : "size-8";
@@ -15,14 +17,16 @@ export function RoomMark({ density, large = false }: { density: SidebarDensity; 
 }
 
 export function StackedMauses({ members, density, large = false }: { members: Bot[]; density: SidebarDensity; large?: boolean }) {
+  const reducedMotion = usePrefersReducedMotion();
   const iconOnly = density === "icons";
   const slotSize = slotFor(density, large);
   const singleSize = iconOnly ? 44 : large ? 36 : 32;
   if (members.length <= 1) {
     const b = members[0];
+    const botState = b ? stateForBot({ ...b, messages: [] }) : undefined;
     return (
       <div className={cn("flex shrink-0 items-center justify-center", slotSize)}>
-        {b ? <BotAvatar bot={b} state="happy" size={singleSize} animated={false} /> : <Users size={24} className="text-ink-secondary" />}
+        {b ? <BotAvatar bot={b} state={botState} size={singleSize} animated={!reducedMotion} /> : <Users size={24} className="text-ink-secondary" />}
       </div>
     );
   }
@@ -32,7 +36,7 @@ export function StackedMauses({ members, density, large = false }: { members: Bo
     <div className={cn("flex shrink-0 items-center justify-center", slotSize)}>
       <div className="flex items-center -space-x-2.5">
         {shown.map((b) => (
-          <BotAvatar key={b.id} bot={b} state="happy" size={iconOnly ? 30 : large ? 26 : 20} animated={false} />
+          <BotAvatar key={b.id} bot={b} state={stateForBot({ ...b, messages: [] })} size={iconOnly ? 30 : large ? 26 : 20} animated={!reducedMotion} />
         ))}
         {extra > 0 && (
           <span className="z-10 flex size-4 items-center justify-center rounded-full border border-hairline/40 bg-raised text-[9px] font-medium text-ink-secondary">

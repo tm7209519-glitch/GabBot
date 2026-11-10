@@ -15,7 +15,7 @@ import { BODY_DEFS, type BodyDef } from "./mascot-bodies/builders.ts"
 import { applyFit, boundsOf, fitTransform, flatten } from "./mascot-bodies/geometry.ts"
 import { maskFromPolylines } from "./mascot-bodies/raster.ts"
 import { fieldFromMask, largestInscribedCircle, type Sdf } from "./mascot-bodies/sdf.ts"
-import { buildClouds, maxScaleAt, report } from "./mascot-bodies/solve.ts"
+import { buildClouds, maxFaceZoomAt, maxScaleAt, report } from "./mascot-bodies/solve.ts"
 
 const DEFAULT_ID = "cursor"
 /** 胡扯AI 定制：新 bot 的默认吉祥物造型（H），锚点仍用 cursor 决定脸缩放基准。 */
@@ -119,6 +119,12 @@ function clippingAt(sdf: Sdf, anchor: Anchor): number[][] {
 
 const round = (n: number, places: number) => Number(n.toFixed(places))
 
+/**
+ * 胡扯AI 定制：脸上的放大上限一律向下取整到两位 —— 正常四舍五入会把 1.28849 抬成 1.29，
+ * 而 1.29 已经越界，这个值是要被渲染层直接拿去用的，宁可少一点也不能多。
+ */
+const roundFaceZoom = (n: number) => Math.max(1, Math.floor(n * 100) / 100)
+
 /** Candidates are rounded to emit precision before scoring, so the winning anchor is one
  * that was actually measured. */
 function anchorAt(sdf: Sdf, seed: Anchor, scale: number): Anchor {
@@ -169,6 +175,8 @@ interface Baked {
   d: string
   anchor: Anchor
   clearance: number
+  /** 胡扯AI 定制：在这具身体的锚点上，脸还能整体放大到多少倍（1 = 已经顶到上限）。 */
+  maxFaceZoom: number
   /** Only the Kotlin catalog carries them: Android's native path bounds are the cubic
    * control hull, which is wider than the drawn shape. */
   bounds: { minX: number; minY: number; maxX: number; maxY: number }
@@ -186,6 +194,7 @@ function emit(bodies: Baked[]): string {
         `    body: ${quote(`<path fill="{{GRADIENT}}" d="${body.d}"/>`)},`,
         `    clip: ${quote(`<path d="${body.d}"/>`)},`,
         `    anchor: { x: ${body.anchor.x}, y: ${body.anchor.y}, scale: ${body.anchor.scale} },`,
+        `    maxFaceZoom: ${body.maxFaceZoom},`,
         `  },`,
       ].join("\n")
     )
@@ -228,6 +237,12 @@ export interface MascotBody {
   clip: string;
   /** Where the face sits inside the body, in face-space units. */
   anchor: { x: number; y: number; scale: number };
+  /**
+   * 胡扯AI 定制：在这具身体的锚点上，脸还能整体放大到多少倍（1 = 已顶到上限）。
+   * 由本生成器用同一条「一点都不许越界」的裁剪判据算出来，见 maxFaceZoomAt。
+   * 渲染层要放大五官时必须夹在这个值以内，否则箭头形和盾牌形会被身体裁掉。
+   */
+  maxFaceZoom: number;
 }
 
 /** The shipped mascot, and the fallback for any unrecognised value. */
@@ -474,6 +489,8 @@ function main(): void {
       d: body.def.d,
       anchor,
       clearance: clearanceAt(body.sdf, anchor),
+      // 胡扯AI 定制：只量「在已定锚点上还能整体放大多少」，不参与摆放求解。
+      maxFaceZoom: roundFaceZoom(maxFaceZoomAt(ALL_CLOUDS, body.sdf, anchor)),
       bounds: {
         minX: round(fitted.minX, 4),
         minY: round(fitted.minY, 4),

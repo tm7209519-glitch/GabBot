@@ -7,6 +7,7 @@ import localOriginModule from "./local-origin.cjs";
 
 const execFileAsync = promisify(execFile);
 const STATUS_TTL_MS = 750;
+const CONNECT_RETRY_MS = 5_000;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const KEYCODES = new Map([
@@ -58,6 +59,23 @@ function connectionKind(serial, fields) {
   if (fields.some((field) => field.startsWith("usb:"))) return "usb";
   if (serial.includes(":") || serial.startsWith("adb-")) return "network";
   return "usb";
+}
+
+// Network ADB is only trusted on loopback, so the local ReDroid container (127.0.0.1:5555)
+// is reachable while arbitrary wireless ADB endpoints stay rejected.
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+function isLoopbackSerial(serial) {
+  const separator = serial.lastIndexOf(":");
+  if (separator <= 0) return false;
+  const host = serial.slice(0, separator).toLowerCase();
+  return LOOPBACK_HOSTS.has(host) || host.startsWith("127.");
+}
+
+function isUsableDevice(device) {
+  if (device.connection === "usb") return true;
+  if (device.connection === "network") return isLoopbackSerial(device.serial);
+  return false;
 }
 
 export function parseAdbDevices(output) {
@@ -123,6 +141,30 @@ export function createAndroidDeviceController(options = {}) {
     return result;
   };
 
+  // ReDroid publishes adbd on a loopback TCP port, but adb only lists it after an explicit
+  // `adb connect` (its auto-discovery mislabels port 5555 as `emulator-5554`, which the
+  // emulator filter drops). Retry the probe at most once every CONNECT_RETRY_MS.
+  const loopbackEndpoints = () =>
+    String(process.env.OMB_REDROID_ENDPOINTS ?? "127.0.0.1:5555")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry && isLoopbackSerial(entry));
+
+  let lastConnectAttempt = 0;
+
+  const listUsableDevices = async (binary) => {
+    const list = async () => parseAdbDevices((await invoke(binary, ["devices", "-l"])).stdout).filter(isUsableDevice);
+    const devices = await list();
+    if (devices.length) return devices;
+    const endpoints = loopbackEndpoints();
+    if (!endpoints.length || Date.now() - lastConnectAttempt < CONNECT_RETRY_MS) return devices;
+    lastConnectAttempt = Date.now();
+    await Promise.all(
+      endpoints.map((endpoint) => invoke(binary, ["connect", endpoint]).catch(() => undefined)),
+    );
+    return list();
+  };
+
   const status = async ({ fresh = false } = {}) => {
     if (!fresh && cachedStatus && Date.now() - cachedStatus.at < STATUS_TTL_MS) {
       return cachedStatus.value;
@@ -134,8 +176,7 @@ export function createAndroidDeviceController(options = {}) {
       return value;
     }
     try {
-      const { stdout } = await invoke(binary, ["devices", "-l"]);
-      const devices = parseAdbDevices(stdout).filter((device) => device.connection === "usb");
+      const devices = await listUsableDevices(binary);
       const value = { available: true, adbPath: binary, devices };
       cachedStatus = { at: Date.now(), value };
       return value;
@@ -155,7 +196,7 @@ export function createAndroidDeviceController(options = {}) {
     if (typeof serial !== "string" || !serial) throw new Error("An Android device is required");
     const current = await status({ fresh: true });
     const device = current.devices.find((candidate) => candidate.serial === serial);
-    if (!device) throw new Error("That USB Android device is no longer connected");
+    if (!device) throw new Error("That Android device is no longer connected");
     if (device.state !== "device") {
       throw new Error(
         device.state === "unauthorized"

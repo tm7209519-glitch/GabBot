@@ -2,7 +2,6 @@
 import React, { useEffect, useId, useMemo, useRef } from 'react'
 
 import { MASCOT_BODIES } from "../../shared/mascot-bodies"
-import { mascotLabel } from "@/lib/mascot-names"
 import {
   EXPRESSIONS,
   EXPRESSION_COUNT,
@@ -15,13 +14,11 @@ import {
   mouthFrame,
   type Ring,
 } from "./cursor-face-data"
-import {
-  BLEND_OMEGA, COMPACT_MASCOT_PX, FRAME_SLACK_MS, GLYPH_EASE_MS, HOVER_BLINK_MS, MOTION, PoseBlend, REST_POSE, VIEW_SPAN, blinkOpenness, bodyPose,
-  bodyTransform, faceTravelUnits, frameFloorMs, loopSeed, morphUnitsPerMs, nextFrameAt, nextMascotFrame, poseTransform, restPose, type BodyMotion,
-} from "./mascot-motion"
-import { mascotClock, put, usePrefersReducedMotion, type MascotTicket } from "./mascot-clock"
+import { GLYPH_EASE_MS, MOTION, VIEW_SPAN, bodyTransform, faceTravelUnits, frameFloorMs, morphUnitsPerMs, nextFrameAt, nextMascotFrame, type BodyMotion } from "./mascot-motion"
+import { mascotClock, usePrefersReducedMotion, type MascotTicket } from "./mascot-clock"
 
-export { MOTION, bodyTransform, type BodyMotion }
+export { MOTION, bodyTransform }
+export type { BodyMotion }
 export {
   EXPRESSIONS,
   EXPRESSION_COUNT,
@@ -43,6 +40,12 @@ export interface CursorSilhouette {
   body: string
   clip: string
   anchor: { x: number; y: number; scale: number }
+  /**
+   * 胡扯AI 定制：这具身体还能把脸整体放大到多少倍（1 = 已顶到上限）。
+   * 由 `pnpm gen:bodies` 用同一条裁剪判据算出来 —— cursor 是 1，H 有 1.28。
+   * 放大会按这个值封顶，否则箭头形和星形会被裁掉。
+   */
+  maxFaceZoom?: number
 }
 
 const { id: _cursorBodyId, ...cursorSilhouette } = MASCOT_BODIES.cursor;
@@ -64,6 +67,220 @@ const hash01 = (n: number) => {
 
 const CONFETTI_COLORS = ['#F472B6', '#C084FC', '#818CF8', '#38BDF8', '#34D399', '#FACC15', '#FB7185']
 const RIBBON_COLORS = ['#4ADE80', '#34D399', '#22D3EE', '#60A5FA']
+
+// 胡扯AI 定制：身体纹理的绘制层。
+// 格子边长取 viewBox 的六分之一：纹理跟着身体一起缩放，44px 头像上仍是 7px 左右一格。
+// 写死用户单位会让线宽在 44px 渲染时只剩 0.4px，浏览器画不出来。
+const TEXTURE_CELL = VIEW_SPAN / 6;
+const TEXTURE_OPACITY = 0.3;
+// 小头像要粗一档：20px 头像上按比例缩放只剩 3.3px 一格、线宽 0.7px，糊成一片灰。
+// 给线宽一个「屏幕上不低于 1.4px」的下限再反推格子大小：细线纹理（grid / crosshatch /
+// waves / scales 都乘了 0.72~0.8 的系数）换算回来才不会掉到 1px 以下。
+// 44px 及以上不受影响（下限换算回来比 1/6 还小），保持已经确认过的观感。
+const TEXTURE_STROKE_RATIO = 0.22;
+const TEXTURE_MIN_STROKE_PX = 1.4;
+
+interface TextureMetrics {
+  cell: number;
+  stroke: number;
+}
+
+function textureMetrics(size: number | string | undefined): TextureMetrics {
+  const sizePx = typeof size === "number" ? size : 160;
+  const scale = sizePx / VIEW_SPAN;
+  const minCell = TEXTURE_MIN_STROKE_PX / TEXTURE_STROKE_RATIO / scale;
+  const cell = Math.max(TEXTURE_CELL, minCell);
+  return { cell, stroke: cell * TEXTURE_STROKE_RATIO };
+}
+
+type TexturePaint = (id: string, metrics: TextureMetrics) => string;
+
+// 每种纹理只描述「一格」怎么画，尺寸一律走 metrics，保证 20px 到 200px 都能看清。
+const TEXTURE_MARKUP: Record<string, TexturePaint> = {
+  dots: (id, { cell }) =>
+    `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${cell}" height="${cell}">` +
+    `<circle cx="${cell / 2}" cy="${cell / 2}" r="${cell * 0.2}" fill="black" opacity="${TEXTURE_OPACITY}"/></pattern>`,
+
+  stripes: (id, { cell, stroke }) =>
+    `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${cell}" height="${cell}" patternTransform="rotate(45)">` +
+    `<line x1="0" y1="0" x2="0" y2="${cell}" stroke="black" stroke-width="${stroke}" opacity="${TEXTURE_OPACITY}"/></pattern>`,
+
+  columns: (id, { cell, stroke }) =>
+    `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${cell}" height="${cell}">` +
+    `<path d="M0 0V${cell}" fill="none" stroke="black" stroke-width="${stroke}" opacity="${TEXTURE_OPACITY}"/></pattern>`,
+
+  grid: (id, { cell, stroke }) =>
+    `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${cell}" height="${cell}">` +
+    `<path d="M0 0H${cell}M0 0V${cell}" fill="none" stroke="black" stroke-width="${stroke * 0.72}" opacity="${TEXTURE_OPACITY}"/></pattern>`,
+
+  crosshatch: (id, { cell, stroke }) =>
+    `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${cell}" height="${cell}">` +
+    `<path d="M0 0L${cell} ${cell}M${cell} 0L0 ${cell}" fill="none" stroke="black" stroke-width="${stroke * 0.8}" opacity="${TEXTURE_OPACITY}"/></pattern>`,
+
+  checks: (id, { cell }) =>
+    `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${cell}" height="${cell}">` +
+    `<rect x="0" y="0" width="${cell / 2}" height="${cell / 2}" fill="black" opacity="${TEXTURE_OPACITY * 0.55}"/>` +
+    `<rect x="${cell / 2}" y="${cell / 2}" width="${cell / 2}" height="${cell / 2}" fill="black" opacity="${TEXTURE_OPACITY * 0.55}"/></pattern>`,
+
+  waves: (id, { cell, stroke }) =>
+    `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${cell}" height="${cell / 2}">` +
+    `<path d="M0 ${cell / 4}Q${cell / 4} 0 ${cell / 2} ${cell / 4}T${cell} ${cell / 4}" fill="none" stroke="black" stroke-width="${stroke * 0.8}" opacity="${TEXTURE_OPACITY}"/></pattern>`,
+
+  scales: (id, { cell, stroke }) =>
+    `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${cell}" height="${cell}">` +
+    `<path d="M0 ${cell} A ${cell / 2} ${cell / 2} 0 0 1 ${cell} ${cell}" fill="none" stroke="black" stroke-width="${stroke * 0.8}" opacity="${TEXTURE_OPACITY}"/>` +
+    `<path d="M${-cell / 2} ${cell / 2} A ${cell / 2} ${cell / 2} 0 0 1 ${cell / 2} ${cell / 2}" fill="none" stroke="black" stroke-width="${stroke * 0.8}" opacity="${TEXTURE_OPACITY}"/>` +
+    `<path d="M${cell / 2} ${cell / 2} A ${cell / 2} ${cell / 2} 0 0 1 ${cell * 1.5} ${cell / 2}" fill="none" stroke="black" stroke-width="${stroke * 0.8}" opacity="${TEXTURE_OPACITY}"/></pattern>`,
+};
+
+// 胡扯AI 定制：配件绘制层 —— 第三个识别维度（形状）。
+//
+// 坐标一律用脸部坐标系（FACE_CENTRE = 120, 122.5），和五官完全同一套，所以配件自动跟着身体
+// 一起缩放、跟着脸一起定位，换体型不用另算一套数字。
+//
+// ★ 别把身体几何的 viewBox 坐标当成脸部坐标。两者换算（H 体型）：
+//     face_y = 122.5 + (viewBox_y - 97.27) / 0.791
+//   于是横杠顶面在 face_y ≈ 57.3、眼睛最高点（极端表情）在 face_y ≈ 67.6、嘴最低点在 ≈ 196.7。
+//   帽子/王冠必须画在 62 以上，否则帽檐会横切眼睛。
+//
+// 实心件（帽/王冠/领结/天线/耳罩）走 fill，不用描边：44px 头像上描边只剩 1px 出头，细线在
+// 20px 上直接糊成灰。只有镜片框和耳机横梁用描边，并给一个「屏幕上不低于 1.5px」的下限
+// —— 和纹理层同一个思路。
+//
+// ★ 戴头上的件（head）必须整颗留在 H 的轮廓内。轮廓顶边在 face_y ≈ 0.4，再往上是画布但
+//   **没有身体**，而配件墨色和五官同色（浅底上就是白）—— 探出去的那截白对白直接消失，
+//   看起来就像被削平了。这比「被 viewBox 裁掉」更隐蔽：画布还够，是底色吃掉了它。
+//
+// 这一层画在身体的 clipPath 之外：耳罩本来就要压过两侧竖杠，被裁掉就没形状了。
+const ACCESSORY_STROKE = 13;
+const ACCESSORY_MIN_STROKE_PX = 1.5;
+
+/**
+ * 胡扯AI 定制：默认的五官放大档位。用户反馈「眼睛、嘴巴有点小」，所以要整体放大。
+ * 但各体型的余量差很多（箭头形已顶到上限、H 还有 28%），所以这只是一个「请求值」，
+ * 真正生效的倍数由每具身体自己烘焙的 maxFaceZoom 夹住。
+ */
+const FACE_ZOOM = 1.15;
+
+/** 脸部坐标系的原点，同时也是配件坐标系的基准。 */
+const FACE_CENTRE_XY = { x: FACE_CENTRE[0], y: FACE_CENTRE[1] };
+
+interface AccessoryMetrics {
+  stroke: number;
+}
+
+function accessoryMetrics(
+  size: number | string | undefined,
+  anchorScale: number,
+  stroke = ACCESSORY_STROKE
+): AccessoryMetrics {
+  const sizePx = typeof size === "number" ? size : 160;
+  const scale = Math.max((sizePx / VIEW_SPAN) * anchorScale, 1e-6);
+  return { stroke: Math.max(stroke, ACCESSORY_MIN_STROKE_PX / scale) };
+}
+
+type AccessoryPaint = (ink: string, metrics: AccessoryMetrics) => string;
+
+/**
+ * 配件分两类，放大时待遇不同：
+ * - `head`（帽/王冠/耳机/天线）挂在头形上，不能跟着脸放大 —— 脸一放大，帽子就被顶出凹口。
+ * - `face`（眼镜/领结）是贴在五官上的，必须跟着一起放大，否则脸放大了镜框还留在原处，瞳孔
+ *   会跑到镜片外面去。
+ */
+type AccessoryPlacement = "head" | "face";
+
+interface Accessory {
+  placement: AccessoryPlacement;
+  /** 描边件自己的线宽；不填用默认的 ACCESSORY_STROKE。镜框要细得多。 */
+  stroke?: number;
+  paint: AccessoryPaint;
+}
+
+// 眼睛的横向位置来自对 25 个表情逐一统计：左右眼中心 x 分别落在 84.2–100.4 / 139.6–155.8，
+// 取区间中点 92.3 / 147.7 而不是均值 —— 均值会让瞳孔偏在镜片一侧，区间中点才让瞳孔在每个
+// 表情下都落在框内。眼距 55.4、单眼约 29×48，这两个数决定了下面镜框的画法。
+/**
+ * 镜框：一片横跨双眼的圆角框 + 中间一道鼻梁分隔。
+ *
+ * ★ 不做「两片独立镜片」。这是被眼睛的尺寸逼出来的：眼距只有 55.4，而单只眼睛在脸坐标里
+ * 约 29×48 —— 每片镜框内净空至少得 37×56，两片并排就要 90 宽，55.4 的眼距根本装不下。
+ * 硬画的结果是两片框互相咬合成一个 8 字，框壁和同色的瞳孔连成一片白，中间没有余量分得开。
+ * 一片框 + 一道竖分隔，既装得下眼睛，又靠分隔线保住「两片镜片」的读法。
+ */
+const GLASSES_FRAME = { x: 74, y: 88, w: 92, h: 64, r: 28 };
+
+const ACCESSORY_MARKUP: Record<string, Accessory> = {
+  none: { placement: "head", paint: () => "" },
+
+  // 帽顶落在 H 上方那道凹口里，帽檐压在横杠顶面上、不碰眼睛。
+  // ★ 帽檐不能带「一侧探出的帽舌」：H 是正视的对称体型，单侧探出会被读成画歪了。
+  // 帽檐左右都收在凹口内（40–200，中心 120），和帽顶（58–182）同轴。
+  cap: {
+    placement: "head",
+    paint: (ink) =>
+      `<path fill="${ink}" d="M58 44C58 -10 182 -10 182 44Z"/>` +
+      `<rect fill="${ink}" x="40" y="38" width="160" height="18" rx="9"/>`,
+  },
+
+  // 三尖王冠。
+  // ★ 尖顶不许高过 face_y 0：H 的轮廓顶边就在 face_y ≈ 0.4，再往上是画布但**没有身体**，
+  // 而配件的墨色和五官同色（浅底上就是白），探出轮廓的那截会白对白直接看不见 —— 表现出来
+  // 就是三个尖被削平、读成城墙垛口。
+  // 所以尖顶压到 8–10，靠「两侧斜坡」而不是「高度」把尖画出来：左右两条边先竖直上到 34，
+  // 再斜着收到尖上，尖才是尖而不是方角。凹口落差 22–24 单位，20px 上仍能看出起伏。
+  crown: {
+    placement: "head",
+    paint: (ink) =>
+      `<path fill="${ink}" d="M50 58V34L74 10L97 32L120 8L143 32L166 10L190 34V58Z"/>` +
+      `<path fill="${ink}" d="M44 42H196V50C196 55 191 58 185 58H55C49 58 44 55 44 50Z"/>`,
+  },
+
+  // 眼镜：一片横跨双眼的圆角框 + 鼻梁分隔 + 镜腿（理由见 GLASSES_FRAME 的注释）。
+  // 镜腿只画一小截向外的短杆：画到身体边缘会变成一条横贯脑袋的直线，正视图里那是不该看见的。
+  glasses: {
+    placement: "face",
+    stroke: 7,
+    paint: (ink, { stroke }) => {
+      const f = GLASSES_FRAME;
+      return (
+        `<g fill="none" stroke="${ink}" stroke-width="${stroke}" stroke-linecap="round">` +
+        `<rect x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="${f.r}"/>` +
+        `<path d="M120 ${f.y + 6}V${f.y + f.h - 6}"/>` +
+        `<path d="M${f.x} 112L48 124"/>` +
+        `<path d="M${f.x + f.w} 112L192 124"/>` +
+        `</g>`
+      );
+    },
+  },
+
+  // 领结，落在嘴的下方、横杠之内（横杠底面在 face_y ≈ 230）。
+  bowtie: {
+    placement: "face",
+    paint: (ink) =>
+      `<path fill="${ink}" d="M120 212L78 198V226Z"/>` +
+      `<path fill="${ink}" d="M120 212L162 198V226Z"/>` +
+      `<rect fill="${ink}" x="110" y="202" width="20" height="20" rx="8"/>`,
+  },
+
+  // 头戴式耳机：横梁跨过凹口，两个耳罩压在两侧竖杠上（耳罩内缘避开眼睛外缘）。
+  headphones: {
+    placement: "head",
+    paint: (ink, { stroke }) =>
+      `<path fill="none" stroke="${ink}" stroke-width="${stroke}" stroke-linecap="round" d="M34 120C34 0 206 0 206 120"/>` +
+      `<rect fill="${ink}" x="0" y="96" width="58" height="76" rx="26"/>` +
+      `<rect fill="${ink}" x="182" y="96" width="58" height="76" rx="26"/>`,
+  },
+
+  // 单杆天线。★ 球顶整颗必须留在 H 轮廓内（face_y > 0.4）：探出轮廓的那半颗会白对白消失，
+  // 剩下半圆读成「被削平的头」。所以球心压到 16、半径 11（顶在 5），杆子从球心里穿出来。
+  antenna: {
+    placement: "head",
+    paint: (ink) =>
+      `<rect fill="${ink}" x="113" y="18" width="14" height="46" rx="7"/>` +
+      `<rect fill="${ink}" x="96" y="58" width="48" height="16" rx="8"/>` +
+      `<circle fill="${ink}" cx="120" cy="16" r="11"/>`,
+  },
+};
 
 export interface ConfettiSpec {
   count: number
@@ -324,136 +541,522 @@ export type CursorState =
   | "powering-down"
 
 export const POOLS = {
-  sleeping: [22, 13, 4],
-  waking: [13],
-  idle: [6, 0, 8],
-  listening: [1, 10, 19],
-  thinking: [17, 8, 16, 14, 5],
-  searching: [20, 15, 9, 3, 12, 18],
-  working: [10, 7, 16, 11],
-  excited: [2, 17, 21, 3, 11],
-  surprised: [21, 3],
-  suspicious: [5, 14, 23],
-  angry: [7, 16],
-  drowsy: [22, 4, 13],
-  happy: [19, 2, 11, 17],
-  curious: [21, 3, 0, 15],
-  confused: [8, 14, 5],
-  bored: [0, 4, 22],
-  proud: [2, 15, 8],
-  shy: [24, 0, 13],
-  sad: [22, 4, 13],
-  laughing: [2, 11, 17],
-  scared: [21, 3],
-  playful: [2, 17, 11, 8],
-  celebrate: [2, 8, 17],
-  orbit: [6, 0, 8],
-  radar: [6, 0, 8],
-  progress: [6, 0, 8],
-  spawning: [3, 0],
-  humming: [6, 0, 8],
-  loading: [6, 0, 8],
-  dictating: [1, 10, 19],
-  sending: [6, 0, 8],
-  receiving: [19, 0, 8],
-  uploading: [15, 9, 8],
-  writing: [15, 9],
-  notifying: [21, 3, 0],
-  alerting: [21, 3],
-  bouncing: [2, 17],
-  dragging: [3, 15, 0],
-  "powering-down": [22, 13],
+  sleeping: [
+    22,
+    13,
+    4
+  ],
+  waking: [
+    13
+  ],
+  idle: [
+    6,
+    0,
+    8
+  ],
+  listening: [
+    1,
+    10,
+    19
+  ],
+  thinking: [
+    17,
+    8,
+    16,
+    14,
+    5
+  ],
+  searching: [
+    20,
+    15,
+    9,
+    3,
+    12,
+    18
+  ],
+  working: [
+    10,
+    7,
+    16,
+    11
+  ],
+  excited: [
+    2,
+    17,
+    21,
+    3,
+    11
+  ],
+  surprised: [
+    21,
+    3
+  ],
+  suspicious: [
+    5,
+    14,
+    23
+  ],
+  angry: [
+    7,
+    16
+  ],
+  drowsy: [
+    22,
+    4,
+    13
+  ],
+  happy: [
+    19,
+    2,
+    11,
+    17
+  ],
+  curious: [
+    21,
+    3,
+    0,
+    15
+  ],
+  confused: [
+    8,
+    14,
+    5
+  ],
+  bored: [
+    0,
+    4,
+    22
+  ],
+  proud: [
+    2,
+    15,
+    8
+  ],
+  shy: [
+    24,
+    0,
+    13
+  ],
+  sad: [
+    22,
+    4,
+    13
+  ],
+  laughing: [
+    2,
+    11,
+    17
+  ],
+  scared: [
+    21,
+    3
+  ],
+  playful: [
+    2,
+    17,
+    11,
+    8
+  ],
+  celebrate: [
+    2,
+    8,
+    17
+  ],
+  orbit: [
+    6,
+    0,
+    8
+  ],
+  radar: [
+    6,
+    0,
+    8
+  ],
+  progress: [
+    6,
+    0,
+    8
+  ],
+  spawning: [
+    3,
+    0
+  ],
+  humming: [
+    6,
+    0,
+    8
+  ],
+  loading: [
+    6,
+    0,
+    8
+  ],
+  dictating: [
+    1,
+    10,
+    19
+  ],
+  sending: [
+    6,
+    0,
+    8
+  ],
+  receiving: [
+    19,
+    0,
+    8
+  ],
+  uploading: [
+    15,
+    9,
+    8
+  ],
+  writing: [
+    15,
+    9
+  ],
+  notifying: [
+    21,
+    3,
+    0
+  ],
+  alerting: [
+    21,
+    3
+  ],
+  bouncing: [
+    2,
+    17
+  ],
+  dragging: [
+    3,
+    15,
+    0
+  ],
+  "powering-down": [
+    22,
+    13
+  ]
 } satisfies Record<CursorState, number[]>
 
 const EXPR_CADENCE = {
-  sleeping: [6000, 10000],
-  waking: [800, 800],
-  idle: [9000, 16000],
-  listening: [2800, 5000],
-  thinking: [2000, 3600],
-  searching: [1000, 1800],
-  working: [1800, 3200],
-  excited: [1100, 2000],
-  surprised: [2500, 4000],
-  suspicious: [2600, 4500],
-  angry: [2200, 3800],
-  drowsy: [4000, 8000],
-  happy: [2500, 4500],
-  curious: [1800, 3200],
-  confused: [2200, 3800],
-  bored: [3500, 6000],
-  proud: [3500, 6000],
-  shy: [3000, 5500],
-  sad: [4000, 7000],
-  laughing: [1200, 2400],
-  scared: [900, 1800],
-  playful: [1500, 3000],
-  celebrate: [1400, 2600],
-  orbit: [4000, 8000],
-  radar: [4000, 8000],
-  progress: [4000, 8000],
-  spawning: [1200, 1200],
-  humming: [5000, 9000],
-  loading: [6000, 10000],
-  dictating: [4000, 8000],
-  sending: [4000, 8000],
-  receiving: [4000, 8000],
-  uploading: [4000, 8000],
-  writing: [4000, 8000],
-  notifying: [1500, 2600],
-  alerting: [2000, 3600],
-  bouncing: [3000, 6000],
-  dragging: [1600, 3000],
-  "powering-down": [6000, 9000],
+  sleeping: [
+    6000,
+    10000
+  ],
+  waking: [
+    800,
+    800
+  ],
+  idle: [
+    9000,
+    16000
+  ],
+  listening: [
+    2800,
+    5000
+  ],
+  thinking: [
+    2000,
+    3600
+  ],
+  searching: [
+    1000,
+    1800
+  ],
+  working: [
+    1800,
+    3200
+  ],
+  excited: [
+    1100,
+    2000
+  ],
+  surprised: [
+    2500,
+    4000
+  ],
+  suspicious: [
+    2600,
+    4500
+  ],
+  angry: [
+    2200,
+    3800
+  ],
+  drowsy: [
+    4000,
+    8000
+  ],
+  happy: [
+    2500,
+    4500
+  ],
+  curious: [
+    1800,
+    3200
+  ],
+  confused: [
+    2200,
+    3800
+  ],
+  bored: [
+    3500,
+    6000
+  ],
+  proud: [
+    3500,
+    6000
+  ],
+  shy: [
+    3000,
+    5500
+  ],
+  sad: [
+    4000,
+    7000
+  ],
+  laughing: [
+    1200,
+    2400
+  ],
+  scared: [
+    900,
+    1800
+  ],
+  playful: [
+    1500,
+    3000
+  ],
+  celebrate: [
+    1400,
+    2600
+  ],
+  orbit: [
+    4000,
+    8000
+  ],
+  radar: [
+    4000,
+    8000
+  ],
+  progress: [
+    4000,
+    8000
+  ],
+  spawning: [
+    1200,
+    1200
+  ],
+  humming: [
+    5000,
+    9000
+  ],
+  loading: [
+    6000,
+    10000
+  ],
+  dictating: [
+    4000,
+    8000
+  ],
+  sending: [
+    4000,
+    8000
+  ],
+  receiving: [
+    4000,
+    8000
+  ],
+  uploading: [
+    4000,
+    8000
+  ],
+  writing: [
+    4000,
+    8000
+  ],
+  notifying: [
+    1500,
+    2600
+  ],
+  alerting: [
+    2000,
+    3600
+  ],
+  bouncing: [
+    3000,
+    6000
+  ],
+  dragging: [
+    1600,
+    3000
+  ],
+  "powering-down": [
+    6000,
+    9000
+  ]
 } satisfies Record<CursorState, [number, number]>
 
 const BLINK = {
   sleeping: null,
   waking: null,
-  idle: [6000, 14000],
-  listening: [3000, 7000],
-  thinking: [3500, 7000],
-  searching: [1600, 4000],
-  working: [2800, 5500],
-  excited: [2000, 4000],
-  surprised: [1800, 3500],
-  suspicious: [4500, 8000],
-  angry: [3500, 7000],
+  idle: [
+    6000,
+    14000
+  ],
+  listening: [
+    3000,
+    7000
+  ],
+  thinking: [
+    3500,
+    7000
+  ],
+  searching: [
+    1600,
+    4000
+  ],
+  working: [
+    2800,
+    5500
+  ],
+  excited: [
+    2000,
+    4000
+  ],
+  surprised: [
+    1800,
+    3500
+  ],
+  suspicious: [
+    4500,
+    8000
+  ],
+  angry: [
+    3500,
+    7000
+  ],
   drowsy: null,
-  happy: [2500, 5000],
-  curious: [2500, 5500],
-  confused: [2800, 5500],
-  bored: [4000, 8000],
-  proud: [3500, 7000],
-  shy: [3000, 6000],
-  sad: [4000, 8000],
-  laughing: [2500, 5000],
-  scared: [1200, 3000],
-  playful: [2000, 4500],
-  celebrate: [2200, 4500],
+  happy: [
+    2500,
+    5000
+  ],
+  curious: [
+    2500,
+    5500
+  ],
+  confused: [
+    2800,
+    5500
+  ],
+  bored: [
+    4000,
+    8000
+  ],
+  proud: [
+    3500,
+    7000
+  ],
+  shy: [
+    3000,
+    6000
+  ],
+  sad: [
+    4000,
+    8000
+  ],
+  laughing: [
+    2500,
+    5000
+  ],
+  scared: [
+    1200,
+    3000
+  ],
+  playful: [
+    2000,
+    4500
+  ],
+  celebrate: [
+    2200,
+    4500
+  ],
   orbit: null,
   radar: null,
   progress: null,
   spawning: null,
-  humming: [4000, 8000],
+  humming: [
+    4000,
+    8000
+  ],
   loading: null,
   dictating: null,
   sending: null,
   receiving: null,
   uploading: null,
   writing: null,
-  notifying: [2000, 4000],
+  notifying: [
+    2000,
+    4000
+  ],
   alerting: null,
   bouncing: null,
-  dragging: [2200, 4500],
-  "powering-down": null,
+  dragging: [
+    2200,
+    4500
+  ],
+  "powering-down": null
 } satisfies Record<CursorState, [number, number] | null>
 
 export const STATE_GROUPS = {
-  "Cycle de vie": ["sleeping", "waking", "idle", "listening", "thinking", "searching", "working"],
-  "Réactions": ["excited", "surprised", "suspicious", "angry", "drowsy", "happy", "curious", "confused", "bored", "proud", "shy", "sad", "laughing", "scared", "playful", "celebrate"],
-  "Morphes agent": ["orbit", "radar", "progress"],
-  "Cycle produit": ["spawning", "humming", "loading", "dictating", "writing", "sending", "receiving", "uploading", "notifying", "alerting", "dragging", "bouncing", "powering-down"],
+  "Cycle de vie": [
+    "sleeping",
+    "waking",
+    "idle",
+    "listening",
+    "thinking",
+    "searching",
+    "working"
+  ],
+  "Réactions": [
+    "excited",
+    "surprised",
+    "suspicious",
+    "angry",
+    "drowsy",
+    "happy",
+    "curious",
+    "confused",
+    "bored",
+    "proud",
+    "shy",
+    "sad",
+    "laughing",
+    "scared",
+    "playful",
+    "celebrate"
+  ],
+  "Morphes agent": [
+    "orbit",
+    "radar",
+    "progress"
+  ],
+  "Cycle produit": [
+    "spawning",
+    "humming",
+    "loading",
+    "dictating",
+    "writing",
+    "sending",
+    "receiving",
+    "uploading",
+    "notifying",
+    "alerting",
+    "dragging",
+    "bouncing",
+    "powering-down"
+  ]
 } satisfies Record<string, CursorState[]>
 
 const isCursorState = (state: string): state is CursorState => state in POOLS
@@ -496,8 +1099,19 @@ export function mouthPath(frame: { x: number; y: number; angle: number }, spec: 
   )
 }
 
-export const anchorTransform = (a: { x: number; y: number; scale: number }) =>
-  `translate(${a.x} ${a.y}) scale(${a.scale}) translate(${-FACE_CENTRE[0]} ${-FACE_CENTRE[1]})`
+// 胡扯AI 定制：`faceScale` 沿用身体自己的锚点，缩放后仍以身体摆放的脸部中点为原点。
+// 直接用 FACE_CENTRE 会跟着放大后的坐标系一起漂（五官的绘制原点并不正好在 FACE_CENTRE），
+// 42px 头像上能漂出 1px 多，20px 上相对误差更大。
+export const anchorTransform = (
+  a: { x: number; y: number; scale: number },
+  faceScale = 1,
+  centre?: { x: number; y: number }
+) => {
+  const cx = centre ? centre.x : FACE_CENTRE[0]
+  const cy = centre ? centre.y : FACE_CENTRE[1]
+  const s = a.scale * faceScale
+  return `translate(${(a.x - cx * s).toFixed(2)} ${(a.y - cy * s).toFixed(2)}) scale(${s.toFixed(4)})`
+}
 
 
 export interface CursorAvatarProps {
@@ -517,14 +1131,14 @@ export interface CursorAvatarProps {
   glyphs?: boolean
   autoBlink?: boolean
   autoExpression?: boolean
-  /** Holds still: no loops, blinks or expression drift, until the pointer comes over it. A change of face still blends in. */
-  resting?: boolean
-  /** How far the eyes follow a nearby pointer, 0 to ignore it. */
-  pointerGaze?: number
+  paused?: boolean
   silhouette?: CursorSilhouette
   gradient?: [string, string, string]
   picture?: string | null
   eyeColor?: string
+  texture?: string | null
+  accessory?: string | null
+  faceScale?: number
   title?: string | null
   className?: string
   style?: React.CSSProperties
@@ -536,19 +1150,6 @@ export interface CursorAvatarHandle {
   setExpression: (index: number) => void
 }
 
-const HOVER_SCOPE = 'a, button, [role="button"], [role="link"], [role="option"], [role="menuitem"]'
-const POINTER_REACH = 2
-const LOOK_SMOOTHING = 0.86
-const LEAN_DEGREES = 3
-const FIRST_HOVER_BLINK_MS: [number, number] = [250, 700]
-
-const engagedMotion = ({ state, resting }: { state: CursorState; resting: boolean }): BodyMotion => {
-  const own: BodyMotion = MOTION[state]
-  return resting ? { ...MOTION.idle, tilt: own.tilt, settle: own.settle } : own
-}
-
-const between = ([lo, hi]: [number, number]) => lo + Math.random() * (hi - lo)
-
 export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarProps>(
   function CursorAvatar(
     {
@@ -559,7 +1160,7 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
       turn = 0,
       lookAround = 0.5,
       flip = false,
-      spring = BLEND_OMEGA,
+      spring = 7,
       eyeScale = 1,
       showMouth = true,
       mouthStroke = MOUTH_STROKE,
@@ -568,11 +1169,13 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
       glyphs = true,
       autoBlink = true,
       autoExpression = true,
-      resting = false,
-      pointerGaze = 0,
+      paused = false,
       silhouette = DEFAULT_SILHOUETTE,
       gradient = DEFAULT_GRADIENT, picture,
-      eyeColor,
+      eyeColor = "#ffffff",
+      texture,
+      accessory,
+      faceScale,
       title,
       className,
       style,
@@ -581,41 +1184,43 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
   ) {
     const reactId = useId()
     const uid = useMemo(() => 'mascot' + reactId.replace(/[^a-zA-Z0-9]/g, ''), [reactId])
+    const textureId = `${uid}-texture`
+    // 胡扯AI 定制：五官放大。上限由身体目录烘焙（见 CursorSilhouette.maxFaceZoom）：
+    // 箭头形与盾牌形只能到 1，H 能到 1.28。超出上限的请求一律夹回，保证脸不被身体裁掉。
+    const faceZoom = useMemo(() => {
+      const cap = silhouette.maxFaceZoom ?? 1
+      return clamp(faceScale ?? FACE_ZOOM, 1, cap)
+    }, [faceScale, silhouette.maxFaceZoom])
     const svg = useRef<SVGSVGElement | null>(null)
     const eye0 = useRef<SVGPathElement | null>(null)
     const eye1 = useRef<SVGPathElement | null>(null)
     const mouth = useRef<SVGPathElement | null>(null)
-    const faceShift = useRef<SVGGElement | null>(null)
     const bodyGroup = useRef<SVGGElement | null>(null)
     const bodyContent = useRef<SVGGElement | null>(null)
     const trailLayer = useRef<SVGGElement | null>(null)
     const confettiLayer = useRef<SVGGElement | null>(null)
     const glyphLayer = useRef<SVGGElement | null>(null)
     const ticket = useRef<MascotTicket | null>(null)
-    const wake = () => ticket.current?.wake(nextFrameAt(performance.now(), frameFloorMs(engine.current.props.sizePx, engine.current.hovered)))
+    const wake = () => ticket.current?.wake(nextFrameAt(performance.now(), frameFloorMs(engine.current.props.sizePx)))
 
     const reduced = usePrefersReducedMotion()
     const motionStrength = motion ?? (reduced ? 0 : 1)
     const paint = `url(#${uid}-grad)`
-    const sizePx = typeof size === 'number' ? size : 160
     const props = {
       state,
       expression,
       gaze,
       turn,
-      flip,
       spring,
       eyeScale,
-      resting,
+      paused,
       reduced,
       lookAround,
       motionStrength,
       effects,
       glyphs,
-      autoBlink,
       paint,
-      sizePx,
-      compact: sizePx <= COMPACT_MASCOT_PX,
+      sizePx: typeof size === 'number' ? size : 160,
     }
 
     const engine = useRef({
@@ -629,21 +1234,13 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
       morph: 1,
       velocity: 0,
       travel: 0,
-      drawn: false,
       blinkStart: noTimestamp(),
-      nextBlinkAt: noTimestamp(),
       spinStart: noTimestamp(),
       spinDuration: 900,
       last: 0,
       stateStart: 0,
       lastState: state,
-      seed: loopSeed(uid),
-      blend: new PoseBlend(),
-      shown: REST_POSE,
-      poseKey: '',
-      hovered: false,
-      look: [0, 0],
-      lookTarget: [0, 0],
+      lastBodyTransform: '',
       faceStale: true,
       faceMoving: false,
       effectsStill: '',
@@ -664,7 +1261,7 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
       e.targetGaze = GAZE[i]
       e.travel = faceTravelUnits(from, { rings: e.target, mouth: e.targetMouth, gaze: e.targetGaze })
       e.expression = i
-      e.morph = e.drawn ? 0 : 1
+      e.morph = 0
       e.velocity = 0
       e.last = performance.now()
       wake()
@@ -694,9 +1291,10 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
     }, [state, expression])
 
     useEffect(() => {
-      if (!autoExpression || expression !== undefined || resting || reduced) return
+      if (!autoExpression || expression !== undefined || paused || reduced) return
       let timer: ReturnType<typeof setTimeout>
       const tick = () => {
+        const [lo, hi] = EXPR_CADENCE[state]
         timer = setTimeout(() => {
           const pool = POOLS[state]
           const alternatives = pool.filter(x => x !== engine.current.expression)
@@ -706,71 +1304,31 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
               : pool[0]
           )
           tick()
-        }, between(EXPR_CADENCE[state]))
+        }, lo + Math.random() * (hi - lo))
       }
       tick()
       return () => clearTimeout(timer)
-    }, [state, autoExpression, expression, resting, reduced])
+    }, [state, autoExpression, expression, paused, reduced])
+
+    useEffect(() => {
+      const cadence = BLINK[state]
+      if (!autoBlink || !cadence || paused || reduced) return
+      let timer: ReturnType<typeof setTimeout>
+      const tick = () => {
+        timer = setTimeout(() => {
+          engine.current.blinkStart = performance.now()
+          wake()
+          tick()
+        }, cadence[0] + Math.random() * (cadence[1] - cadence[0]))
+      }
+      tick()
+      return () => clearTimeout(timer)
+    }, [state, autoBlink, paused, reduced])
 
     useEffect(() => {
       engine.current.faceStale = true
       wake()
-    }, [state, expression, gaze?.x, gaze?.y, turn, eyeScale, lookAround, resting, reduced, motionStrength, effects, glyphs, paint, showMouth, size, autoBlink])
-
-    useEffect(() => {
-      const el = svg.current
-      if (!pointerGaze || reduced || !el) return
-      const doc = el.ownerDocument
-      const scope = el.parentElement?.closest(HOVER_SCOPE) ?? el
-      let inside = false
-      let following = false
-      const stop = () => {
-        if (!following) return
-        following = false
-        doc.removeEventListener('pointermove', follow)
-        doc.documentElement.removeEventListener('pointerleave', stop)
-        const e = engine.current
-        e.hovered = false
-        e.lookTarget = [0, 0]
-        wake()
-      }
-      const follow = (event: PointerEvent) => {
-        const box = el.getBoundingClientRect()
-        const reach = Math.max(box.width, 1) * POINTER_REACH
-        const dx = (event.clientX - box.left - box.width / 2) / reach
-        const dy = (event.clientY - box.top - box.height / 2) / reach
-        const distance = Math.hypot(dx, dy)
-        if (!inside && distance > 1) return stop()
-        const fit = (distance > 1 ? 1 / distance : 1) * pointerGaze
-        const e = engine.current
-        e.lookTarget = [dx * fit * (e.props.flip ? -1 : 1), dy * fit]
-        wake()
-      }
-      const enter = (event: PointerEvent) => {
-        if (event.pointerType === 'touch') return
-        inside = true
-        if (!following) {
-          following = true
-          doc.addEventListener('pointermove', follow, { passive: true })
-          doc.documentElement.addEventListener('pointerleave', stop)
-          const e = engine.current
-          e.hovered = true
-          e.nextBlinkAt = performance.now() + between(FIRST_HOVER_BLINK_MS)
-        }
-        follow(event)
-      }
-      const leave = (event: PointerEvent) => {
-        inside = false
-        if (following) follow(event)
-      }
-      scope.addEventListener('pointerenter', enter as EventListener)
-      scope.addEventListener('pointerleave', leave as EventListener)
-      return () => {
-        scope.removeEventListener('pointerenter', enter as EventListener)
-        scope.removeEventListener('pointerleave', leave as EventListener)
-        stop()
-      }
-    }, [pointerGaze, reduced])
+    }, [state, expression, gaze?.x, gaze?.y, turn, eyeScale, lookAround, paused, reduced, motionStrength, effects, glyphs, paint, showMouth, size])
 
     useEffect(() => {
       const drawFace = (e: typeof engine.current, now: number, spinTurn: number) => {
@@ -796,9 +1354,8 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
           const longitude = baseLongitude + radians
           const depth = Math.cos(longitude)
           const perspective = Math.max(depth, 0.02) / Math.max(Math.cos(baseLongitude), 0.02)
-          put(el, 'd', toPath(ring))
-          put(
-            el,
+          el.setAttribute('d', toPath(ring))
+          el.setAttribute(
             'transform',
             `translate(${(SPHERE_C + SPHERE_R * Math.sin(longitude) + gx).toFixed(2)} ${(
               c[1] + gy
@@ -808,7 +1365,7 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
               2.4
             ).toFixed(4)}) translate(${(-c[0]).toFixed(2)} ${(-c[1]).toFixed(2)})`
           )
-          put(el, 'opacity', depth > 0.02 ? '1' : '0')
+          el.style.opacity = depth > 0.02 ? '1' : '0'
         })
 
         const mouthEl = mouth.current
@@ -819,9 +1376,8 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
           const longitude = baseLongitude + radians
           const depth = Math.cos(longitude)
           const perspective = Math.max(depth, 0.02) / Math.max(Math.cos(baseLongitude), 0.02)
-          put(mouthEl, 'd', mouthPath(frameGeom, spec))
-          put(
-            mouthEl,
+          mouthEl.setAttribute('d', mouthPath(frameGeom, spec))
+          mouthEl.setAttribute(
             'transform',
             `translate(${(SPHERE_C + SPHERE_R * Math.sin(longitude) + gx).toFixed(2)} ${(
               frameGeom.y + gy
@@ -829,40 +1385,25 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
               -frameGeom.x
             ).toFixed(2)} ${(-frameGeom.y).toFixed(2)})`
           )
-          put(mouthEl, 'opacity', depth > 0.02 ? '1' : '0')
+          mouthEl.style.opacity = depth > 0.02 ? '1' : '0'
         }
       }
 
-      const drawPose = (e: typeof engine.current, now: number, engaged: boolean) => {
+      const drawBody = (e: typeof engine.current, now: number, showEffects: boolean, showGlyphs: boolean) => {
         const p = e.props
         if (p.state !== e.lastState) {
           e.lastState = p.state
           e.stateStart = now
         }
-        const motion = engagedMotion(p)
-        const strength = p.motionStrength ?? 1
-        const target = engaged
-          ? bodyPose(motion, now - e.stateStart, strength, { seed: e.seed, compact: p.compact })
-          : restPose(motion, strength)
-        const key = `${p.state}|${engaged}`
-        if (key !== e.poseKey) {
-          if (e.poseKey && !motion.enter && !p.reduced) e.blend.retarget(now, e.shown, target)
-          e.poseKey = key
+        const bodyEl = bodyGroup.current
+        if (bodyEl) {
+          const transform = bodyTransform(MOTION[p.state] ?? {}, now - e.stateStart, p.motionStrength ?? 1)
+          if (transform !== e.lastBodyTransform) {
+            e.lastBodyTransform = transform
+            if (transform) bodyEl.setAttribute('transform', transform)
+            else bodyEl.removeAttribute('transform')
+          }
         }
-        const pose = e.blend.apply(now, target)
-        pose.rotate += e.look[0] * LEAN_DEGREES
-        e.shown = pose
-        const pixel = p.compact ? VIEW_SPAN / p.sizePx / Math.max(globalThis.devicePixelRatio ?? 1, 1) : 0
-        if (bodyGroup.current) put(bodyGroup.current, 'transform', poseTransform(pose, pixel) || null)
-        if (faceShift.current) {
-          const fx = pose.fx + e.look[0] * GAZE_TRAVEL.x
-          const fy = e.look[1] * GAZE_TRAVEL.y
-          put(faceShift.current, 'transform', Math.abs(fx) < 0.005 && Math.abs(fy) < 0.005 ? null : `translate(${fx.toFixed(2)} ${fy.toFixed(2)})`)
-        }
-      }
-
-      const drawEffects = (e: typeof engine.current, now: number, showEffects: boolean, showGlyphs: boolean) => {
-        const p = e.props
         const spec = EFFECTS[p.state]
         const glyph = spec?.glyph && showGlyphs ? glyphAmount(spec.glyph, now - e.stateStart) : 0
         const still = `${p.state}|${showEffects}|${showGlyphs}|${glyph}|${p.paint}`
@@ -882,46 +1423,15 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
         })
       }
 
-      const stepLook = (e: typeof engine.current, dt: number) => {
-        const k = 1 - Math.pow(LOOK_SMOOTHING, dt * 60)
-        let moving = false
-        for (const axis of [0, 1]) {
-          const gap = e.lookTarget[axis] - e.look[axis]
-          if (Math.abs(gap) < 0.002) e.look[axis] = e.lookTarget[axis]
-          else {
-            e.look[axis] += gap * k
-            moving = true
-          }
-        }
-        return moving
-      }
-
-      const scheduleBlink = (e: typeof engine.current, now: number, engaged: boolean) => {
-        const p = e.props
-        const own = BLINK[p.state]
-        const cadence = engaged && p.autoBlink && !p.reduced && own ? (p.resting ? HOVER_BLINK_MS : own) : null
-        if (!cadence) {
-          e.nextBlinkAt = null
-          return
-        }
-        if (e.nextBlinkAt === null) e.nextBlinkAt = now + between(cadence)
-        else if (now + FRAME_SLACK_MS >= e.nextBlinkAt) {
-          e.blinkStart = now
-          e.nextBlinkAt = now + between(cadence)
-        }
-      }
-
       const frame = (now: number): number => {
         const e = engine.current
         const p = e.props
         const dt = Math.min(Math.max(now - e.last, 0) / 1000, 0.05)
-        const f = p.spring ?? BLEND_OMEGA
+        const f = p.spring ?? 7
         e.last = now
-        if (p.reduced || !e.drawn) {
+        if (p.paused || p.reduced) {
           e.morph = 1
           e.velocity = 0
-        }
-        if (p.reduced) {
           e.blinkStart = null
           e.spinStart = null
         } else {
@@ -933,11 +1443,6 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
             e.velocity = 0
           }
         }
-        e.drawn = true
-
-        const engaged = !p.reduced && (!p.resting || e.hovered)
-        scheduleBlink(e, now, engaged)
-        const lookMoving = stepLook(e, dt)
 
         let spinTurn = 0
         if (e.spinStart !== null) {
@@ -950,25 +1455,21 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
         if (e.faceStale || e.faceMoving || faceMoving()) drawFace(e, now, spinTurn)
         e.faceStale = false
         e.faceMoving = faceMoving()
-        drawPose(e, now, engaged)
-        const showEffects = p.effects !== false && engaged && !p.resting && !p.compact
-        const showGlyphs = p.glyphs !== false && engaged && !p.resting
-        drawEffects(e, now, showEffects, showGlyphs)
-        const due = nextMascotFrame(now, {
-          motion: engagedMotion(p),
+        const showEffects = p.effects !== false && !p.paused
+        const showGlyphs = p.glyphs !== false && !p.paused && !p.reduced
+        drawBody(e, now, showEffects, showGlyphs)
+        if (p.paused) return Infinity
+        return nextMascotFrame(now, {
+          motion: MOTION[p.state] ?? {},
           effects: EFFECTS[p.state],
           stateElapsedMs: now - e.stateStart,
-          strength: engaged ? p.motionStrength ?? 1 : 0,
+          strength: p.motionStrength ?? 1,
           showEffects,
           showGlyphs,
           sizePx: p.sizePx,
           faceUnitsPerMs: morphUnitsPerMs(e.velocity, e.morph, f, e.travel),
-          blinkingOrSpinning: e.blinkStart !== null || e.spinStart !== null || lookMoving,
-          hovered: e.hovered,
-          blending: e.blend.blending,
+          blinkingOrSpinning: e.blinkStart !== null || e.spinStart !== null,
         })
-        const blinkDue = e.nextBlinkAt === null ? Infinity : nextFrameAt(e.nextBlinkAt - FRAME_SLACK_MS - 0.01, frameFloorMs(p.sizePx, e.hovered))
-        return Math.min(due, blinkDue)
       }
 
       engine.current.last = performance.now()
@@ -981,18 +1482,8 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
     }, [])
 
     const dimension = typeof size === 'number' ? `${size}px` : size
-    const label = title === undefined ? mascotLabel(silhouette.name) : title
-    const body = useMemo(() => ({ __html: silhouette.body.replace(/\{\{GRADIENT\}\}/g, `url(#${uid}-grad)`) }), [silhouette.body, uid]), clip = useMemo(() => ({ __html: silhouette.clip }), [silhouette.clip])
-    const cutFace = !eyeColor && !picture
-    const ink = cutFace ? 'black' : eyeColor
-    const face = (
-      <g clipPath={`url(#${uid}-clip)`} visibility={picture ? 'hidden' : undefined}>
-        <g transform={anchorTransform(silhouette.anchor)}><g ref={faceShift}>
-          <path ref={eye0} fill={ink} /><path ref={eye1} fill={ink} />
-          {showMouth && <path ref={mouth} fill="none" stroke={ink} strokeWidth={mouthStroke} strokeLinecap="round" />}
-        </g></g>
-      </g>
-    )
+    const label = title === undefined ? `${silhouette.name} mascot` : title
+    const body = silhouette.body.replace(/\{\{GRADIENT\}\}/g, `url(#${uid}-grad)`)
 
     return (
       <svg
@@ -1016,19 +1507,61 @@ export const CursorAvatar = React.forwardRef<CursorAvatarHandle, CursorAvatarPro
           <clipPath
             id={`${uid}-clip`}
             transform={silhouette.fit || undefined}
-            dangerouslySetInnerHTML={clip}
+            dangerouslySetInnerHTML={{ __html: silhouette.clip }}
           />
-          {cutFace && <mask id={`${uid}-face`} maskUnits="userSpaceOnUse" x={-VIEW_SPAN} y={-VIEW_SPAN} width={VIEW_SPAN * 3} height={VIEW_SPAN * 3}>
-            <rect x={-VIEW_SPAN} y={-VIEW_SPAN} width={VIEW_SPAN * 3} height={VIEW_SPAN * 3} fill="white" />{face}</mask>}
+          {texture && TEXTURE_MARKUP[texture]
+            ? <g dangerouslySetInnerHTML={{ __html: TEXTURE_MARKUP[texture](textureId, textureMetrics(size)) }} />
+            : null}
         </defs>
         <g transform={flip ? `translate(${FACE_BOX} 0) scale(-1 1)` : undefined}>
           <g ref={trailLayer} />
           <g ref={bodyGroup}>
           <g ref={bodyContent}>
-          {picture ? <image href={picture} x="-15" y="-15" width={VIEW_SPAN} height={VIEW_SPAN} preserveAspectRatio="none" /> : <g mask={cutFace ? `url(#${uid}-face)` : undefined}>
-            <g transform={silhouette.fit || undefined} dangerouslySetInnerHTML={body} />
-          </g>}
-          {!cutFace && face}
+          {picture ? <image href={picture} x="-15" y="-15" width={VIEW_SPAN} height={VIEW_SPAN} preserveAspectRatio="none" /> : <g transform={silhouette.fit || undefined} dangerouslySetInnerHTML={{ __html: body }} />}
+          <g clipPath={`url(#${uid}-clip)`} visibility={picture ? 'hidden' : undefined}>
+            {texture ? (
+              <rect
+                x="-15" y="-15" width={VIEW_SPAN} height={VIEW_SPAN}
+                fill={`url(#${textureId})`}
+                style={{ pointerEvents: "none" }}
+              />
+            ) : null}
+            <g data-role="face" transform={anchorTransform(silhouette.anchor, faceZoom, FACE_CENTRE_XY)}>
+              <path ref={eye0} fill={eyeColor} />
+              <path ref={eye1} fill={eyeColor} />
+              {showMouth && (
+                <path
+                  ref={mouth}
+                  fill="none"
+                  stroke={eyeColor}
+                  strokeWidth={mouthStroke}
+                  strokeLinecap="round"
+                />
+              )}
+            </g>
+          </g>
+          {/* 配件层刻意留在 clipPath 外：帽檐、耳机罩、王冠本来就要探出 H 的轮廓。
+              贴脸的件（眼镜/领结）跟着 faceZoom 一起放大，戴头上的件用原锚点。 */}
+          {accessory && ACCESSORY_MARKUP[accessory] && accessory !== "none"
+            ? <g
+                data-role="accessory"
+                transform={anchorTransform(
+                  silhouette.anchor,
+                  ACCESSORY_MARKUP[accessory].placement === "face" ? faceZoom : 1,
+                  FACE_CENTRE_XY
+                )}
+                dangerouslySetInnerHTML={{
+                  __html: ACCESSORY_MARKUP[accessory].paint(
+                    eyeColor,
+                    accessoryMetrics(
+                      size,
+                      silhouette.anchor.scale,
+                      ACCESSORY_MARKUP[accessory].stroke
+                    )
+                  ),
+                }}
+              />
+            : null}
           </g>
           <g ref={glyphLayer} style={{ opacity: 0 }} />
           </g>
@@ -1056,9 +1589,12 @@ const displayedGaze = (e: { currentGaze: number[]; targetGaze: number[]; morph: 
 
 function blinkScale(e: { blinkStart: number | null }, now: number) {
   if (e.blinkStart === null) return 1
-  const open = blinkOpenness(now - e.blinkStart)
-  if (open === null) e.blinkStart = null
-  return open ?? 1
+  const t = (now - e.blinkStart) / 320
+  if (t >= 1) {
+    e.blinkStart = null
+    return 1
+  }
+  return Math.max(t < 0.42 ? 1 - t / 0.42 : (t - 0.42) / 0.58, 0.04)
 }
 
 export default CursorAvatar

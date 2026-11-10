@@ -134,4 +134,29 @@ export function report(
   return { clipping, clearance: Math.round(clearance * 10) / 10 }
 }
 
+/**
+ * How much a body can enlarge the shipped face at its final anchor before anything clips,
+ * as a multiplier on top of `anchor.scale`. Separate from `maxScaleAt` on purpose: the anchor
+ * is already settled, so this only measures the headroom left over for an optional zoom.
+ *
+ * Returns 1 when the body is already at its limit (the face is the largest it can hold).
+ */
+export function maxFaceZoomAt(
+  clouds: Cloud[],
+  sdf: Sdf,
+  anchor: { x: number; y: number; scale: number },
+  cap = 2.5
+): number {
+  const fits = (zoom: number) => worstAcross(clouds, sdf, anchor.x, anchor.y, anchor.scale * zoom) >= 0
+  if (fits(cap)) return cap
+  let lo = 1
+  let hi = cap
+  for (let i = 0; i < 18; i++) {
+    const mid = (lo + hi) / 2
+    if (fits(mid)) lo = mid
+    else hi = mid
+  }
+  return lo
+}
+
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v))

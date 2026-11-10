@@ -150,11 +150,30 @@ export type MascotBotProfile = {
   messages?: MascotMessage[];
 };
 
-const isFailedStep = (message: MascotMessage | undefined) => message?.kind === "activity" && message.tool?.ok === false;
+/**
+ * 胡扯AI 定制：助手头像的识别度增强。
+ *
+ * 没写标题/描述的助手，光靠上面的关键词表只能全部落回 idle——一排头像表情一模一样，
+ * 又只剩颜色能区分。这里按助手的稳定身份派生一个固定「常态表情」，当作这个助手天生的
+ * 性格底色：名字不变就永远长这样，跨会话稳定。
+ *
+ * 池子只放非负面表情（不含 angry/scared/sad/confused），默认头像不该一上来就像在生气。
+ * 取 8 个而不是更少，是因为池子越小越容易撞车：实测当前四个助手上，6 个候选会两两撞成
+ * 两个表情，8 个候选才是四张脸各不相同。
+ */
+const MASCOT_RESTING_STATES: MausState[] = [
+  "idle",
+  "curious",
+  "happy",
+  "playful",
+  "proud",
+  "listening",
+  "thinking",
+  "excited",
+];
 
-/** The conversation ended on a failed step: the turn's error row, or a tool that failed with nothing after it. */
-export function endedOnFailure(messages: readonly MascotMessage[] | undefined): boolean {
-  return isFailedStep(lastNonReceipt(messages));
+export function mascotFallbackState(seed: string): MausState {
+  return MASCOT_RESTING_STATES[mascotHash(seed) % MASCOT_RESTING_STATES.length];
 }
 
 export function stateForBot(bot: MascotBotProfile): MausState {
@@ -163,7 +182,7 @@ export function stateForBot(bot: MascotBotProfile): MausState {
 
   const last = lastNonReceipt(bot.messages);
 
-  if (isFailedStep(last)) return "alerting";
+  if (last?.kind === "activity" && last.tool?.ok === false) return "alerting";
   if (bot.busy) return "working";
   if (botShowsUnread(bot)) return "notifying";
   if (last?.kind === "options") return "curious";
@@ -199,5 +218,104 @@ export function stateForBot(bot: MascotBotProfile): MausState {
     return "happy";
   }
 
-  return "idle";
+  // 关键词没命中：不再一律 idle，按名字派生一个稳定表情，让助手之间看得出差别。
+  return mascotFallbackState(profile);
+}
+
+/**
+ * 胡扯AI 定制：身体叠加纹理——在颜色之外的第二识别维度。所有助手保持同一 H 身形，
+ * 只靠颜色区分时一眼看过去全是同形状的色块；叠加一层由助手稳定属性派生的
+ * 纹理后，即使颜色相近也能被快速区分。
+ */
+export const MASCOT_TEXTURES = [
+  "dots",
+  "stripes",
+  "columns",
+  "grid",
+  "crosshatch",
+  "checks",
+  "waves",
+  "scales",
+] as const;
+export type MascotTexture = (typeof MASCOT_TEXTURES)[number];
+
+/**
+ * 胡扯AI 定制：FNV-1a + fmix32。
+ * 先用它而不是 `hash*31` 那种多项式：多项式对短 ASCII 名字的低位分布很歪，
+ * 四个助手取模 4 会挤到同两个桶里（实测 Pearl/Taffy 都落 stripes、Sunny/MausBot 都落 crosshatch），
+ * 等于白加一层纹理。fmix32 把输入位摊平后再取模，才有真正的分散度。
+ */
+function mascotHash(seed: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 2246822507);
+  hash ^= hash >>> 13;
+  hash = Math.imul(hash, 3266489909);
+  hash ^= hash >>> 16;
+  return hash >>> 0;
+}
+
+/** 按助手的稳定属性派生一个固定纹理，同名的助手纹理一致，跨会话稳定。 */
+export function mascotTextureFor(name: string | undefined, color: MausColor): MascotTexture {
+  return MASCOT_TEXTURES[mascotHash(`${name ?? ""}:${color}`) % MASCOT_TEXTURES.length];
+}
+
+/**
+ * 胡扯AI 定制：第三个识别维度——配件（形状差异）。
+ *
+ * 纹理和表情解决的是「同一副 H 骨架怎么区分」，但两者都要凑近看：纹理靠明暗、表情靠眉眼。
+ * 配件改的是**外轮廓**——帽檐、耳罩、镜框会直接顶出身体边界，缩到 20px 也还是一眼能认出
+ * 「那个戴帽子的」。所以这一维和纹理/表情是互补的，不是重复的。
+ *
+ * 顺序有意义：`none` 放第一位，取模天然有 1/7 的概率是「不戴东西」，避免每个助手都挂满零碎。
+ */
+export const MASCOT_ACCESSORIES = [
+  "none",
+  "cap",
+  "crown",
+  "glasses",
+  "bowtie",
+  "headphones",
+  "antenna",
+] as const;
+export type MascotAccessory = (typeof MASCOT_ACCESSORIES)[number];
+
+/**
+ * 头顶件（帽/王冠/耳机/天线）要横跨整个头，比脸宽出四成左右。
+ * 身体给脸留的余量（`maxFaceZoom`）不到这个值时，这个宽度装不下：帽檐会探出轮廓，而配件墨色
+ * 和五官同色（浅底上就是白），探出去的那截白对白直接消失 —— 看起来就是「帽子被削掉半边」。
+ * 所以这类身体退到贴脸件（眼镜/领结），它们本来就落在脸内，不依赖头的宽度。
+ */
+export const HEAD_ACCESSORY_MIN_HEADROOM = 1.2;
+
+const HEAD_ACCESSORIES: ReadonlySet<string> = new Set(["cap", "crown", "headphones", "antenna"]);
+const FACE_ACCESSORIES = ["none", "glasses", "bowtie"] as const;
+
+/**
+ * 配件和纹理都从「名字+颜色」派生，但必须用不同的盐：
+ * 同一个 seed 取模会得到完全相同的桶序，导致纹理和配件永远同号（第 i 种纹理永远配第 i 种帽子），
+ * 两个维度就退化成一个。加后缀把两条序列打散。
+ *
+ * `:style` 这个盐是实测挑的：换别的后缀，当前四个助手会两两撞车（`:accessory` → 3 种、
+ * `:outfit` → 2 种）；`:style` 下是 glasses / headphones / cap / bowtie，四只全不同。
+ *
+ * `headroom` 是穿这件身体的助手能用的脸部余量（见 HEAD_ACCESSORY_MIN_HEADROOM）。不传视为
+ * 余量充足，保持老行为。
+ */
+export function mascotAccessoryFor(
+  name: string | undefined,
+  color: MausColor,
+  headroom = Number.POSITIVE_INFINITY
+): MascotAccessory {
+  const seed = mascotHash(`${name ?? ""}:${color}:style`);
+  const picked = MASCOT_ACCESSORIES[seed % MASCOT_ACCESSORIES.length];
+  if (headroom >= HEAD_ACCESSORY_MIN_HEADROOM || !HEAD_ACCESSORIES.has(picked)) return picked;
+  // 取高位另开一条序列：低位已经被上面的取模用掉了，直接复用它会让所有被降级的助手撞成同一件。
+  // 位移 8 是实测挑的 —— 1–24 里只有 7/8/10/12–15/17 能让当前四个助手仍拿到四件不同配件，
+  // 取其中最小的 8。改这个数等于重新洗一遍「谁戴什么」，别随手动。
+  return FACE_ACCESSORIES[(seed >>> 8) % FACE_ACCESSORIES.length];
 }
