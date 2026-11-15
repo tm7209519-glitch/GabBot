@@ -24,8 +24,7 @@ export const API_KEY_FLEET: InstanceConfigMap = {
 
 // Google retired Gemini CLI for the free/Pro/Ultra tiers on 2026-06-18; enterprise licences restore it with
 // `{"instances": {"gemini": {"driver": "geminiAgent"}}}`.
-export const DEFAULT_FLEET: InstanceConfigMap = {
-  grok: { driver: "grokAgent" },
+export const DEFAULT_FLEET: InstanceConfigMap = {  grok: { driver: "grokAgent" },
   kimi: { driver: "kimiAgent" },
   droid: { driver: "droidAgent" },
   cursor: { driver: "cursorAgent" },

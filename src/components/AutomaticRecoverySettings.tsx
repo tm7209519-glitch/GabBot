@@ -17,8 +17,7 @@ export function AutomaticRecoverySettings() {
   const [more, setMore] = useState(false);
   const inFlight = useRef(false);
   const value = draft ?? state.config?.automaticRecovery ?? { enabled: false };
-  // 胡扯AI 定制：只保留内置渠道(openaiCompat)，隐藏其他外部引擎
-  const engines = state.instances.filter((instance) => instance.instanceId === "openaiCompat" && instance.snapshot.state === "available" && !instance.policy);
+  const engines = state.instances.filter((instance) => instance.snapshot.state === "available" && !instance.policy);
   const engineOf = (next: Recovery) => engines.find((instance) => instance.instanceId === next.backup?.instanceId);
   const modelsOf = (next: Recovery) => {
     const found = engineOf(next);

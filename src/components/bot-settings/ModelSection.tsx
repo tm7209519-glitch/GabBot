@@ -1,11 +1,13 @@
 import { EffortRow, ModelPicker } from "../ModelPicker";
 import { X } from "lucide-react";
-import { useStore, type Bot } from "@/state/store";
+import { cn } from "@/lib/cn";
+import { useStore, type Bot, type InstanceInfo } from "@/state/store";
 import { useBotEditor } from "./BotEditorContext";
 import { ProposalStatus } from "./ProposalStatus";
 import { ThreadModelsLine } from "../ThreadModelsLine";
 import { t } from "@/lib/i18n";
 import { Select } from "../Select";
+import { backupNote } from "@/lib/engine-rail";
 
 export function ModelSection({ bot }: { bot: Bot }) {
   const { state, dispatch } = useStore();
@@ -70,23 +72,41 @@ function KeepWarmRow({ bot, workspaceOn, onChange }: { bot: Bot; workspaceOn: bo
   );
 }
 
-// 胡扯AI 定制：备用模型固定展示内置渠道(openaiCompat)一行——无序号、无「添加AI...」入口。
-// 模型列保留下拉，但选项只来自内置渠道(openaiCompat)的模型列表。
-// 链为空时兜底展示内置实例的默认模型（纯展示，不写数据）；兜底行删按钮为无操作，切换模型时才真正写入数据。
-// 原有的多渠道添加/选择逻辑（taken/offeredBy/freeModel/available/add/modelsOf）已移除，见 git 历史。
-const FALLBACK_INSTANCE_ID = "openaiCompat";
-
 export function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback: Bot["fallback"]) => void }) {
   const { state } = useStore();
   const chain = bot.fallback ?? [];
+  // Backups may share an account with the main AI or each other, never a model.
+  const taken = (instanceId: string, model: string, except?: number) =>
+    (bot.modelSelection.instanceId === instanceId && bot.modelSelection.model === model)
+    || chain.some((entry, at) => at !== except && entry.instanceId === instanceId && entry.model === model);
+  const offeredBy = (instance: InstanceInfo | undefined) =>
+    instance?.models.options.filter((model) => !model.orgBlocked && !model.needsCliUpdate && (instance.snapshot.authenticated !== false || model.custom)) ?? [];
+  // The default too must be one the account offers now: not blocked, and signed in unless it is a custom model.
+  const defaultOffered = (instance: InstanceInfo) => {
+    const listed = instance.models.options.find((model) => model.id === instance.models.default);
+    return listed ? offeredBy(instance).includes(listed) : instance.snapshot.authenticated !== false;
+  };
+  const freeModel = (instance: InstanceInfo) => [...(defaultOffered(instance) ? [instance.models.default] : []), ...offeredBy(instance).map((model) => model.id)]
+    .find((model) => model.trim() && !taken(instance.instanceId, model));
+  const available = state.instances.filter((instance) =>
+    instance.snapshot.state === "available" && Boolean(instance.models.default.trim()) && freeModel(instance) !== undefined);
   const nameOf = (instanceId: string) => state.instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
-  const builtIn = state.instances.find((instance) => instance.instanceId === FALLBACK_INSTANCE_ID && instance.snapshot.state === "available");
-  const modelOptions = builtIn?.models.options.filter((option) => !option.orgBlocked) ?? [];
-  const display: NonNullable<Bot["fallback"]> = chain.length > 0 ? chain
-    : builtIn ? [{ instanceId: builtIn.instanceId, model: builtIn.models.default }] : [];
-  const pick = (entry: NonNullable<Bot["fallback"]>[number], index: number, model: string) => {
-    if (chain.length > 0) onChange(chain.map((candidate, at) => at === index ? { ...candidate, model } : candidate));
-    else onChange([{ instanceId: entry.instanceId, model }]);
+  const main = state.instances.find((instance) => instance.instanceId === bot.modelSelection.instanceId);
+  const backupLabel = (instance: InstanceInfo) => {
+    const note = backupNote(main, instance);
+    return note ? `${instance.displayName} · ${note}` : instance.displayName;
+  };
+  const modelsOf = (entry: NonNullable<Bot["fallback"]>[number], index: number) => {
+    const offered = offeredBy(state.instances.find((candidate) => candidate.instanceId === entry.instanceId))
+      .filter((model) => !taken(entry.instanceId, model.id, index));
+    return offered.some((model) => model.id === entry.model) ? offered : [{ id: entry.model, label: entry.model }, ...offered];
+  };
+
+  const add = (instanceId: string) => {
+    const instance = available.find((candidate) => candidate.instanceId === instanceId);
+    const model = instance && freeModel(instance);
+    if (!model || chain.length >= 5) return;
+    onChange([...chain, { instanceId, model }]);
   };
 
   return (
@@ -95,20 +115,20 @@ export function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback
       <div className="mt-0.5 text-[13px] text-ink-secondary">
         {t("model.fallback.uses")}
       </div>
-      {display.length > 0 && (
+      {chain.length > 0 && (
         <ol className="mt-3 flex flex-col gap-1">
-          {display.map((entry, index) => (
+          {chain.map((entry, index) => (
             <li key={index} className="flex items-center gap-2 rounded-lg bg-inset px-3 py-1.5 text-[13px]">
+              <span className="w-4 shrink-0 tabular-nums text-ink-secondary">{index + 1}.</span>
               <span className="min-w-0 flex-1 truncate text-ink">{nameOf(entry.instanceId)}</span>
               <Select size="sm" className="max-w-[45%] shrink-0" value={entry.model}
                 aria-label={t("model.fallback.model", { name: nameOf(entry.instanceId) })}
-                onChange={(event) => pick(entry, index, event.target.value)}>
-                {modelOptions.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-                {!modelOptions.some((model) => model.id === entry.model) && <option value={entry.model} disabled>{entry.model}</option>}
+                onChange={(event) => onChange(chain.map((candidate, at) => at === index ? { ...candidate, model: event.target.value } : candidate))}>
+                {modelsOf(entry, index).map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
               </Select>
               <button
                 type="button"
-                onClick={() => { if (chain.length > 0) onChange(chain.filter((_, at) => at !== index)); }}
+                onClick={() => onChange(chain.filter((_, at) => at !== index))}
                 aria-label={t("model.fallback.remove", { name: nameOf(entry.instanceId) })}
                 className="shrink-0 rounded p-0.5 text-ink-secondary hover:text-ink"
               >
@@ -117,6 +137,23 @@ export function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback
             </li>
           ))}
         </ol>
+      )}
+      {chain.length < 5 && (
+        <div className={cn("flex items-center gap-2", chain.length > 0 ? "mt-2" : "mt-3")}>
+          <Select size="sm"
+            value=""
+            onChange={(event) => add(event.target.value)}
+            aria-label={t("model.fallback.add")}
+            disabled={available.length === 0}
+          >
+            <option value="">{available.length === 0 ? t("model.fallback.none") : t("model.fallback.addOption")}</option>
+            {available.map((instance) => (
+              <option key={instance.instanceId} value={instance.instanceId}>
+                {backupLabel(instance)}
+              </option>
+            ))}
+          </Select>
+        </div>
       )}
     </div>
   );

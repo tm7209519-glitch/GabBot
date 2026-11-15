@@ -298,7 +298,8 @@ describe("a server's reply wait", () => {
       },
     });
     await call("PATCH", "/api/instances/openaiCompat", { replyWaitMinutes: 30 });
-    expect(persisted.at(-1)!.openaiCompat).toEqual({ driver: "openai-compat", config: { replyWaitMinutes: 30 } });
+    // 胡扯AI 定制：内置渠道在 DEFAULT_FLEET 里带自己的显示名与图标，所以这里只比对与本次修改有关的字段。
+    expect(persisted.at(-1)!.openaiCompat).toMatchObject({ driver: "openai-compat", config: { replyWaitMinutes: 30 } });
     expect(instanceConfigs(cfg as unknown as AppConfig).openaiCompat!.config).toMatchObject({ url: "http://127.0.0.1:11434/v1", replyWaitMinutes: 30 });
   });
 });
