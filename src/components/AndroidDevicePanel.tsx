@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, ShieldCheck, Smartphone, Usb } from "lucide-react";
+import { Box, Loader2, Power, ShieldCheck, Smartphone, Usb } from "lucide-react";
 import { usePageVisible } from "@/lib/page-visible";
 import { t } from "@/lib/i18n";
 import { api, ApiError } from "@/state/api";
@@ -15,6 +15,83 @@ export type AndroidUsbDevicesStatus = AndroidDeviceStatus & {
   scanned: boolean;
 };
 
+/** How the panel reaches adb. The desktop shell answers over its preload bridge; a browser has none, so it talks to
+ * the server's /api/android routes instead. Both expose the same three calls; only a browser can start a phone on
+ * this computer, because only there is the phone a container the server runs. */
+type AndroidChannel = {
+  status(): Promise<AndroidDeviceStatus>;
+  frame(serial: string): Promise<string>;
+  input(serial: string, payload: AndroidDeviceInput): Promise<void>;
+  start(): Promise<void>;
+};
+
+async function httpJson(path: string, init?: RequestInit): Promise<unknown> {
+  const response = await fetch(path, { ...init, headers: { ...init?.headers, ...(init?.body ? { "content-type": "application/json" } : {}) } });
+  const body = await response.json().catch(() => null) as { error?: string } | null;
+  if (!response.ok) throw new Error(body?.error || `Request failed (${response.status})`);
+  return body;
+}
+
+/** Cached so the reference is stable: the panel and its hook both read it, and a fresh object per render
+ * would restart their effects on every commit. Keyed by the bridge itself and the bot, so a bridge that
+ * appears or is replaced — the desktop shell attaching, or a test swapping it — takes effect on the next
+ * read, and two bots in one page never share a channel (each drives its own container). */
+const UNSET = Symbol("android-channel-unset");
+let cachedBridge: unknown = UNSET;
+let cachedBotId: string | undefined;
+let cachedChannel: AndroidChannel | null = null;
+
+export function resetAndroidChannelForTests(): void {
+  cachedBridge = UNSET;
+  cachedBotId = undefined;
+  cachedChannel = null;
+}
+
+/** `botId` addresses one bot's own phone. Without it a browser falls back to whatever adb already holds. */
+export function androidChannel(botId?: string): AndroidChannel | null {
+  const bridge = window.ogb?.androidDevice ?? null;
+  if (cachedBridge !== UNSET && cachedBridge === bridge && cachedBotId === botId) return cachedChannel;
+  cachedBridge = bridge;
+  cachedBotId = botId;
+  if (bridge) {
+    cachedChannel = {
+      status: () => bridge.status(),
+      frame: async (serial) => (await bridge.frame(serial)).dataUrl,
+      input: (serial, payload) => bridge.input(serial, payload),
+      // The desktop shell reaches the phone directly: there is no container for it to start.
+      start: async () => {
+        throw new Error("Only a browser on this computer can start a phone");
+      },
+    };
+    return cachedChannel;
+  }
+  const base = botId ? `/api/bots/${encodeURIComponent(botId)}/android` : "/api/android";
+  cachedChannel = {
+    status: async () => (await httpJson(`${base}/status`)) as AndroidDeviceStatus,
+    start: async () => {
+      await httpJson(`${base}/start`, { method: "POST" });
+    },
+    frame: async (serial) => {
+      const response = await fetch(`${base}/frame/${encodeURIComponent(serial)}`, { cache: "no-store" });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(body?.error || "Could not read the Android screen");
+      }
+      const blob = await response.blob();
+      return await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("Could not read the Android screen"));
+        reader.readAsDataURL(blob);
+      });
+    },
+    input: async (serial, payload) => {
+      await httpJson(`${base}/input/${encodeURIComponent(serial)}`, { method: "POST", body: JSON.stringify(payload) });
+    },
+  };
+  return cachedChannel;
+}
+
 async function readServerPhones(): Promise<AndroidDeviceStatus> {
   try {
     const answer = await api<AndroidDeviceStatus>("/api/usb-phones", { background: true });
@@ -25,15 +102,17 @@ async function readServerPhones(): Promise<AndroidDeviceStatus> {
   }
 }
 
-/** With `serverPhones` the server lists the phones plugged into its own computer; otherwise the desktop app does. */
-export function useAndroidUsbDevices(serverPhones = false): AndroidUsbDevicesStatus {
-  const bridge = window.ogb?.androidDevice;
+/** `botId` reads that bot's own phone (胡扯AI 定制：每个 bot 一台 ReDroid); `serverPhones` lists the phones plugged
+ *  into the server's own computer for a client that has no adb of its own. */
+export function useAndroidUsbDevices(options: { botId?: string; serverPhones?: boolean } = {}): AndroidUsbDevicesStatus {
+  const channel = androidChannel(options.botId);
+  const serverPhones = options.serverPhones === true;
+  const read = serverPhones ? readServerPhones : channel?.status;
   const [status, setStatus] = useState<AndroidDeviceStatus>(EMPTY_STATUS);
   const [scanned, setScanned] = useState(false);
   const pageVisible = usePageVisible();
 
   useEffect(() => {
-    const read = serverPhones ? readServerPhones : bridge && (() => bridge.status());
     if (!read) {
       setStatus(EMPTY_STATUS);
       setScanned(true);
@@ -74,7 +153,7 @@ export function useAndroidUsbDevices(serverPhones = false): AndroidUsbDevicesSta
       alive = false;
       window.clearInterval(timer);
     };
-  }, [bridge, pageVisible, serverPhones]);
+  }, [channel, pageVisible, serverPhones]);
 
   return { ...status, scanned };
 }
@@ -83,14 +162,15 @@ function deviceLabel(device: AndroidUsbDevice) {
   return device.model === "Android device" ? device.serial : device.model;
 }
 
-export function AndroidDevicePanel({ status, serverPhones = false }: { status: AndroidDeviceStatus; serverPhones?: boolean }) {
-  const bridge = serverPhones ? undefined : window.ogb?.androidDevice;
+export function AndroidDevicePanel({ status, botId, serverPhones = false }: { status: AndroidDeviceStatus; botId?: string; serverPhones?: boolean }) {
+  const channel = androidChannel(botId);
   const pageVisible = usePageVisible();
   const authorized = status.devices.filter((device) => device.state === "device");
   const [serial, setSerial] = useState(authorized[0]?.serial ?? status.devices[0]?.serial ?? "");
   const [frame, setFrame] = useState<string | null>(null);
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
   const [error, setError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
   const imageRef = useRef<HTMLImageElement>(null);
   const pointerRef = useRef<{ point: UnitPoint; at: number } | null>(null);
   const wheelRef = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> | null }>({
@@ -101,6 +181,12 @@ export function AndroidDevicePanel({ status, serverPhones = false }: { status: A
   const selected = status.devices.find((device) => device.serial === serial) ?? status.devices[0];
   const selectedSerial = selected?.serial;
   const selectedState = selected?.state;
+  /** This phone is a container on this computer, not a handset on a cable: it is offline until someone starts it,
+   * and no amount of re-plugging or USB debugging changes that. */
+  const ownPhone = status.container !== undefined;
+  /** A handset on a cable, seen from a client with no adb of its own: the server streams it with scrcpy, which is
+   *  smoother than the still frames a bot's own container is read with. */
+  const scrcpyViewer = serverPhones && !ownPhone;
 
   useEffect(() => {
     if (!selected && status.devices[0]) setSerial(status.devices[0].serial);
@@ -109,8 +195,13 @@ export function AndroidDevicePanel({ status, serverPhones = false }: { status: A
     }
   }, [selected, status.devices]);
 
+  // The poll picks the phone up on its own; this only stops the button spinning once it has answered.
   useEffect(() => {
-    if (!bridge || !selectedSerial || selectedState !== "device" || !pageVisible) {
+    if (selectedState === "device") setStarting(false);
+  }, [selectedState]);
+
+  useEffect(() => {
+    if (!channel || scrcpyViewer || !selectedSerial || selectedState !== "device" || !pageVisible) {
       if (!pageVisible) return;
       setFrame(null);
       return;
@@ -119,9 +210,9 @@ export function AndroidDevicePanel({ status, serverPhones = false }: { status: A
     let timer: number | null = null;
     const capture = async () => {
       try {
-        const result = await bridge.frame(selectedSerial);
+        const dataUrl = await channel.frame(selectedSerial);
         if (alive) {
-          setFrame(result.dataUrl);
+          setFrame(dataUrl);
           setError(null);
         }
       } catch (cause) {
@@ -135,7 +226,7 @@ export function AndroidDevicePanel({ status, serverPhones = false }: { status: A
       alive = false;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [bridge, selectedSerial, selectedState, pageVisible]);
+  }, [channel, selectedSerial, selectedState, pageVisible, scrcpyViewer]);
 
   useEffect(
     () => () => {
@@ -145,8 +236,18 @@ export function AndroidDevicePanel({ status, serverPhones = false }: { status: A
   );
 
   const send = (payload: AndroidDeviceInput) => {
-    if (!bridge || !selected || selected.state !== "device") return;
-    void bridge.input(selected.serial, payload).catch((cause) => {
+    if (!channel || !selected || selected.state !== "device") return;
+    void channel.input(selected.serial, payload).catch((cause) => {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    });
+  };
+
+  const startPhone = () => {
+    if (!channel) return;
+    setStarting(true);
+    setError(null);
+    void channel.start().catch((cause) => {
+      setStarting(false);
       setError(cause instanceof Error ? cause.message : String(cause));
     });
   };
@@ -211,14 +312,15 @@ export function AndroidDevicePanel({ status, serverPhones = false }: { status: A
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-[15px] font-medium text-ink">
-              <Smartphone size={16} className="text-success" /> {deviceLabel(selected)}
+              <Smartphone size={16} className={ready ? "text-success" : "text-ink-secondary"} /> {deviceLabel(selected)}
             </div>
             <div className="mt-1 text-[12px] leading-relaxed text-ink-secondary">
-              {t(serverPhones ? "computer.android.serverSubtitle" : "computer.android.usbSubtitle")}
+              {ownPhone ? t("computer.android.ownPhoneSubtitle") : t(serverPhones ? "computer.android.serverSubtitle" : "computer.android.usbSubtitle")}
             </div>
           </div>
           <span className="flex shrink-0 items-center gap-1 text-[11px] text-success">
-            <ShieldCheck size={12} /> {t("computer.android.usb")}
+            {ownPhone ? <Box size={12} /> : <ShieldCheck size={12} />}
+            {t(ownPhone ? "computer.android.onThisComputer" : "computer.android.usb")}
           </span>
         </div>
         {status.devices.length > 1 && (
@@ -238,11 +340,31 @@ export function AndroidDevicePanel({ status, serverPhones = false }: { status: A
 
       {!ready ? (
         <div className="rounded-xl border border-warning/25 bg-warning/10 p-4 text-[12px] leading-relaxed text-warning">
-          {selected.state === "unauthorized"
-            ? t("computer.android.unauthorized")
-            : t("computer.android.badState", { state: selected.state })}
+          {selected.state === "unauthorized" ? (
+            t("computer.android.unauthorized")
+          ) : ownPhone && !status.running ? (
+            <div className="space-y-3">
+              <div>
+                <div className="font-medium text-ink">{t("computer.android.phoneStopped")}</div>
+                <div className="mt-1 text-ink-secondary">{t("computer.android.phoneStoppedDetail")}</div>
+              </div>
+              <button
+                type="button"
+                onClick={startPhone}
+                disabled={starting}
+                aria-busy={starting}
+                className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white hover:brightness-110 disabled:opacity-50"
+              >
+                {starting ? <Loader2 size={13} className="animate-spin" /> : <Power size={13} />}
+                {t(starting ? "computer.android.startingPhone" : "computer.android.startPhone")}
+              </button>
+              {starting && <div className="text-ink-secondary">{t("computer.android.startPhoneWait")}</div>}
+            </div>
+          ) : (
+            t(ownPhone ? "computer.android.phoneBooting" : "computer.android.badState", { state: selected.state })
+          )}
         </div>
-      ) : serverPhones ? (
+      ) : scrcpyViewer ? (
         <PhoneScreenPanel key={selected.serial} serial={selected.serial} name={deviceLabel(selected)} />
       ) : (
         <>
@@ -317,32 +439,46 @@ export function AndroidDevicePanel({ status, serverPhones = false }: { status: A
         </div>
       )}
 
-      <div className="rounded-xl bg-card p-4">
-        <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
-          <Usb size={15} className="text-accent" /> {t("computer.android.setupTitle")}
+      {ownPhone ? (
+        <div className="rounded-xl bg-card p-4">
+          <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+            <Box size={15} className="text-accent" /> {t("computer.android.ownPhoneTitle")}
+          </div>
+          <div className="mt-2 text-[12px] leading-relaxed text-ink-secondary">
+            {t("computer.android.ownPhoneNote")}
+          </div>
+          <div className="mt-2 rounded-lg bg-inset px-3 py-2 text-[11px] leading-relaxed text-ink-secondary">
+            {t("computer.android.harnessNote")}
+          </div>
         </div>
-        <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-ink-secondary">
-          <li>{t("computer.android.step1")}</li>
-          <li>
-            {t("computer.android.step2").split(/(\{buildNumber\}|\{usbDebugging\})/).map((part, index) =>
-              part === "{buildNumber}" || part === "{usbDebugging}"
-                ? <span key={index} className="text-ink">{t(part === "{buildNumber}" ? "computer.android.buildNumber" : "computer.android.usbDebugging")}</span>
-                : part,
-            )}
-          </li>
-          <li>
-            {t("computer.android.step3a")}{" "}
-            <span className="text-ink">{t("computer.android.allowUsbDebugging")}</span>{" "}
-            {t("computer.android.step3b")}
-          </li>
-        </ol>
-        <div className="mt-2 text-[11px] leading-relaxed text-ink-secondary">
-          {t("computer.android.agentNote")}
+      ) : (
+        <div className="rounded-xl bg-card p-4">
+          <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+            <Usb size={15} className="text-accent" /> {t("computer.android.setupTitle")}
+          </div>
+          <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-ink-secondary">
+            <li>{t("computer.android.step1")}</li>
+            <li>
+              {t("computer.android.step2").split(/(\{buildNumber\}|\{usbDebugging\})/).map((part, index) =>
+                part === "{buildNumber}" || part === "{usbDebugging}"
+                  ? <span key={index} className="text-ink">{t(part === "{buildNumber}" ? "computer.android.buildNumber" : "computer.android.usbDebugging")}</span>
+                  : part,
+              )}
+            </li>
+            <li>
+              {t("computer.android.step3a")}{" "}
+              <span className="text-ink">{t("computer.android.allowUsbDebugging")}</span>{" "}
+              {t("computer.android.step3b")}
+            </li>
+          </ol>
+          <div className="mt-2 text-[11px] leading-relaxed text-ink-secondary">
+            {t("computer.android.agentNote")}
+          </div>
+          <div className="mt-2 rounded-lg bg-inset px-3 py-2 text-[11px] leading-relaxed text-ink-secondary">
+            {t("computer.android.harnessNote")}
+          </div>
         </div>
-        <div className="mt-2 rounded-lg bg-inset px-3 py-2 text-[11px] leading-relaxed text-ink-secondary">
-          {t("computer.android.harnessNote")}
-        </div>
-      </div>
+      )}
     </div>
   );
 }

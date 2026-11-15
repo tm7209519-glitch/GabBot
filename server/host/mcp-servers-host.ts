@@ -33,6 +33,8 @@ export interface McpServersHostDeps {
   startsServers(botId: string): boolean;
   /** Whether bots' turns run boxed here, each seeing only its own folders. */
   boxed(): boolean;
+  /** The environment a bot's phone driver needs to drive that bot's own phone, if this computer runs one. */
+  phoneEnv?(botId: string): Record<string, string>;
   start?: McpHealthDeps["start"];
   /** A server's `vault:<id>` keys, read when it is launched or called. */
   keys?: McpKeys;
@@ -86,8 +88,26 @@ function withRestarts(servers: Record<string, McpServerSpec>, restarts: Readonly
   }));
 }
 
+/** The phone driver MCP (server/drivers/phone-proxy.ts): the one server a phone address means anything to.
+ *  Recognised by the file it runs, because whoever added it could have named it anything. */
+function runsPhoneDriver(server: McpServerSpec): boolean {
+  if (!("command" in server)) return false;
+  return /phone-proxy\.(?:ts|js)\b/.test([server.command, ...(server.args ?? [])].join(" "));
+}
+
+/** Points each bot's phone driver at that bot's own phone, so two bots never drive one phone. Anything the
+ *  person set themselves wins: this only fills in what the server knows and they did not say. */
+export function withPhoneEnv<T extends McpServerSpec>(servers: Record<string, T>, env: Record<string, string> | undefined): Record<string, T> {
+  if (!env || !Object.keys(env).length) return servers;
+  return Object.fromEntries(Object.entries(servers).map(([name, server]) => {
+    if (!("command" in server) || !runsPhoneDriver(server)) return [name, server];
+    return [name, { ...server, env: { ...env, ...server.env } }];
+  }));
+}
+
 export function createMcpServersHost(deps: McpServersHostDeps) {
-  const configured = (bot: Bot): Record<string, McpServerSpec> => deps.policy(customMcpServers(deps.cfg(), bot.mcpServers, bot.id));
+  const configured = (bot: Bot): Record<string, McpServerSpec> =>
+    withPhoneEnv(deps.policy(customMcpServers(deps.cfg(), bot.mcpServers, bot.id)), deps.phoneEnv?.(bot.id));
   /** The bot's servers with their Vault keys read, and those whose key it can't have now, with why. */
   const keyed = (bot: Bot): { servers: Record<string, McpServerSpec>; off: McpServerOff[] } => {
     const servers: Record<string, McpServerSpec> = {}, off: McpServerOff[] = [];

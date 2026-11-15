@@ -6,19 +6,27 @@ import { delimiter, join } from "node:path";
 import { homedir } from "node:os";
 
 type Json = Record<string, unknown>;
-type Device = { serial: string; state: string; model: string; connection: "usb" | "network" | "emulator" };
+export type Device = { serial: string; state: string; model: string; connection: "usb" | "network" | "emulator" };
 type UiNode = { text: string; description: string; id: string; className: string; bounds: [number, number, number, number] };
 type ClaimOutcome = { ok: true } | { ok: false; message: string };
 
-// Network ADB is only trusted on loopback, so a local container (ReDroid on 127.0.0.1:5555)
-// is reachable while arbitrary wireless ADB endpoints stay rejected.
+// Network ADB is trusted only for addresses that are this machine's own: loopback, or the private docker bridge
+// the per-bot ReDroid containers sit on. Arbitrary LAN or public endpoints stay rejected.
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+/** The bridge every bot's own phone is on (server/android-instances.ts). It is declared here because this module
+ *  is the one that decides which endpoints adb may touch: the allocation has to agree with that check, or a bot
+ *  would be handed an address its own driver then refuses to look at. */
+export const LOCAL_ADB_SUBNET_PREFIX = "172.31";
 
-function isLoopbackSerial(serial: string) {
+function isLocalHost(host: string) {
+  const name = host.toLowerCase();
+  return LOOPBACK_HOSTS.has(name) || name.startsWith("127.") || name.startsWith(`${LOCAL_ADB_SUBNET_PREFIX}.`);
+}
+
+export function isLocalSerial(serial: string) {
   const separator = serial.lastIndexOf(":");
   if (separator <= 0) return false;
-  const host = serial.slice(0, separator).toLowerCase();
-  return LOOPBACK_HOSTS.has(host) || host.startsWith("127.");
+  return isLocalHost(serial.slice(0, separator));
 }
 
 const MAX_ADB_OUTPUT = 16 * 1024 * 1024;
@@ -26,7 +34,8 @@ const PHONE_BUSY_TEXT = "Another thread is using the phone. This call was not pe
 const PACKAGE = /^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/;
 const COMPONENT = /^([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)\/\S+$/;
 const SAFE_TEXT = /^[A-Za-z0-9 _.,@-]+$/;
-const KEYCODES: Record<string, string> = {
+const ADB_KEYBOARD = "com.android.adbkeyboard/.AdbIME";
+export const KEYCODES: Record<string, string> = {
   back: "KEYCODE_BACK",
   delete: "KEYCODE_DEL",
   down: "KEYCODE_DPAD_DOWN",
@@ -71,7 +80,7 @@ export function resolveAdbPath(env: NodeJS.ProcessEnv = process.env, platform = 
   return null;
 }
 
-async function runAdb(args: string[], options: { binary?: boolean; timeoutMs?: number } = {}): Promise<Buffer> {
+export async function runAdb(args: string[], options: { binary?: boolean; timeoutMs?: number } = {}): Promise<Buffer> {
   const adb = resolveAdbPath();
   if (!adb) throw new Error("Android platform tools are unavailable. Reopen OpenMausBot or install adb.");
   return new Promise((resolve, reject) => {
@@ -130,22 +139,30 @@ export function parseDevices(output: string): Device[] {
 
 function isUsable(device: Device) {
   if (device.connection === "usb") return true;
-  if (device.connection === "network") return isLoopbackSerial(device.serial);
+  if (device.connection === "network") return isLocalSerial(device.serial);
   return false;
 }
 
-// ReDroid publishes adbd on a loopback TCP port, but adb only sees it after an explicit
-// `adb connect` (its auto-discovery mislabels port 5555 as `emulator-5554`, which the
-// emulator filter would drop). Probe the configured loopback endpoints when nothing is
-// visible yet — non-loopback endpoints are never probed.
+// ReDroid publishes adbd on a TCP port, but adb only sees it after an explicit `adb connect` (its
+// auto-discovery mislabels port 5555 as `emulator-5554`, which the emulator filter would drop). Probe the
+// endpoints this driver is responsible for when nothing is visible yet; anything not local is never probed.
 const CONNECT_RETRY_MS = 5_000;
 let lastConnectAttempt = 0;
 
+/** The shared phone, at a fixed address on the per-bot bridge. Before per-bot phones it answered on loopback with
+ *  host networking, which made a second ReDroid impossible; redroid-boot.sh puts it here now. A per-bot address
+ *  never collides with it: those start their third octet at 1. */
+export const SHARED_PHONE_SERIAL = `${LOCAL_ADB_SUBNET_PREFIX}.0.2:5555`;
+
+/** The phone this driver was given, if it was given one: a bot's own instance outranks the shared default. */
+const ownSerial = () => process.env.PH_ANDROID_SERIAL?.trim() ?? "";
+
 function redroidEndpoints() {
-  return (process.env.OMB_REDROID_ENDPOINTS ?? "127.0.0.1:5555")
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry && isLoopbackSerial(entry));
+  const own = ownSerial();
+  // A driver with a phone of its own has no business connecting the shared one.
+  const configured = process.env.OMB_REDROID_ENDPOINTS ?? (own ? "" : SHARED_PHONE_SERIAL);
+  const entries = [own, ...configured.split(",").map((entry) => entry.trim())];
+  return [...new Set(entries)].filter((entry) => entry && isLocalSerial(entry));
 }
 
 async function probeNetworkDevices() {
@@ -160,7 +177,7 @@ async function probeNetworkDevices() {
   );
 }
 
-async function connectedDevices() {
+export async function connectedDevices() {
   if (!resolveAdbPath()) return [];
   const list = async () =>
     parseDevices((await runAdb(["devices", "-l"])).toString("utf8")).filter(isUsable);
@@ -170,9 +187,45 @@ async function connectedDevices() {
   return list();
 }
 
-async function readySerial(requested?: unknown): Promise<string> {
-  const devices = await connectedDevices();
+/** A bot's phone is a container that only runs while that bot is using it, so the first tool call of a turn is
+ *  what has to start it. This driver holds the phone's address but not docker, so it asks the harness that owns
+ *  both to start it and waits a bounded while for the phone to answer. */
+const WAKE_BUDGET_MS = 45_000;
+const WAKE_STEP_MS = 2_000;
+let wakeInFlight: Promise<unknown> | null = null;
+
+function askHarnessToStartPhone(): void {
+  const url = process.env.PH_ANDROID_START_URL?.trim();
+  if (!url || wakeInFlight) return;
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return;
+  }
+  // Only ever this computer: the phone is a container on this machine, never a remote harness.
+  if (target.protocol !== "http:" || !isLocalHost(target.hostname)) return;
+  wakeInFlight = fetch(target, { method: "POST", signal: AbortSignal.timeout(WAKE_BUDGET_MS) })
+    .catch(() => undefined)
+    .finally(() => { wakeInFlight = null; });
+}
+
+async function waitForOwnPhone(serial: string): Promise<Device[]> {
+  if (!process.env.PH_ANDROID_START_URL?.trim()) return connectedDevices();
+  askHarnessToStartPhone();
+  const deadline = Date.now() + WAKE_BUDGET_MS;
+  let devices = await connectedDevices();
+  while (Date.now() < deadline && !devices.some((device) => device.serial === serial)) {
+    await new Promise((resolve) => setTimeout(resolve, WAKE_STEP_MS));
+    devices = await connectedDevices();
+  }
+  return devices;
+}
+
+export async function readySerial(requested?: unknown): Promise<string> {
   const serial = typeof requested === "string" && requested ? requested : process.env.PH_ANDROID_SERIAL;
+  let devices = await connectedDevices();
+  if (serial && !devices.some((device) => device.serial === serial)) devices = await waitForOwnPhone(serial);
   const candidates = serial ? devices.filter((device) => device.serial === serial) : devices;
   if (!candidates.length) throw new Error("No Android device is connected. Plug in a USB device or start the local ReDroid container.");
   if (candidates.length > 1 && !serial) throw new Error("Multiple Android devices are connected; pass serial");
@@ -182,7 +235,7 @@ async function readySerial(requested?: unknown): Promise<string> {
   return device.serial;
 }
 
-async function onDevice(serial: string, args: string[], binary = false) {
+export async function onDevice(serial: string, args: string[], binary = false) {
   return runAdb(["-s", serial, ...args], { binary });
 }
 

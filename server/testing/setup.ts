@@ -31,7 +31,10 @@ process.env.OMB_COMPANION_DIR = join(home, ".openmausbot-companion");
 Object.defineProperty(globalThis.navigator, "language", { value: "en", configurable: true });
 
 // Windows will not remove a directory holding an open SQLite database: close it before the reset.
-const { closeMessageDb } = await import("../message-db.ts");
+// A DOM test file (happy-dom) never opens the store, and vite cannot bundle node:sqlite for a browser
+// target — importing it there fails the whole file. Only the node environment touches the database.
+const store = typeof document === "undefined" ? await import("../message-db.ts") : null;
+const closeMessageDb = store?.closeMessageDb ?? (() => {});
 afterEach(closeMessageDb);
 
 // Windows holds a live process's cwd, and a just-killed CLI lets go a beat after the kill returns.

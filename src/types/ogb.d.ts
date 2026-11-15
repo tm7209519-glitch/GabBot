@@ -574,7 +574,9 @@ export interface CompanionAccountState {
 export type AndroidUsbDevice = {
   serial: string;
   state: string;
-  connection: "usb";
+  /** usb is a cable, network is adb over TCP (a per-bot ReDroid container, or the shared one at 172.31.0.2:5555),
+   * emulator is an AVD. */
+  connection: "usb" | "network" | "emulator";
   model: string;
   product?: string;
   transportId?: string;
@@ -585,6 +587,10 @@ export type AndroidDeviceStatus = {
   reasonCode?: "adb-unavailable" | "adb-failed";
   message?: string;
   devices: AndroidUsbDevice[];
+  /** The container behind a bot's own phone, and whether it is up. A phone on this computer answers offline until
+   * its container runs, so the panel offers to start it instead of asking for a cable. */
+  container?: string;
+  running?: boolean;
 };
 
 export type AndroidDeviceInput =

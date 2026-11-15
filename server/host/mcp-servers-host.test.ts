@@ -10,7 +10,8 @@ import { McpOAuthManager } from "../mcp-oauth.ts";
 import { providerToolAllowKey } from "../provider-tool-allow.ts";
 import { VaultStore } from "../vault-store.ts";
 import { createMcpKeys } from "../vault/mcp-keys.ts";
-import { claimedNotice, createMcpServersHost, startCheckTimeout } from "./mcp-servers-host.ts";
+import type { McpServerSpec } from "../contracts.ts";
+import { claimedNotice, createMcpServersHost, startCheckTimeout, withPhoneEnv } from "./mcp-servers-host.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -25,7 +26,7 @@ function script(data: string, ...parts: string[]): string {
   return path;
 }
 
-function setup(options: { boxed?: boolean; data?: string; bots?: Array<{ id: string; name: string; mcpServers?: string[]; toolScope?: unknown }> } = {}) {
+function setup(options: { boxed?: boolean; data?: string; bots?: Array<{ id: string; name: string; mcpServers?: string[]; toolScope?: unknown }>; phone?: boolean; phoneEnv?: (botId: string) => Record<string, string> } = {}) {
   const data = options.data ?? mkdtempSync(join(tmpdir(), "omb-mcp-host-"));
   if (!options.data) dirs.push(data);
   const cfg: AppConfig = {
@@ -35,6 +36,7 @@ function setup(options: { boxed?: boolean; data?: string; bots?: Array<{ id: str
       "blender-own": { command: "/usr/bin/python3", args: [script(data, "workspaces", "iris", "tools", "blender-mcp", "server.py")], enabled: true },
       notes: { command: "npx", args: ["-y", "@x/notes-mcp"], enabled: true },
       broken: { command: "/usr/bin/false", args: [], enabled: true },
+      ...(options.phone ? { android: { command: "/usr/bin/node", args: ["--experimental-strip-types", join(data, "server", "drivers", "phone-proxy.ts")], enabled: true } } : {}),
     },
   } as AppConfig;
   const told: Array<{ text: string; about: string }> = [];
@@ -48,6 +50,7 @@ function setup(options: { boxed?: boolean; data?: string; bots?: Array<{ id: str
     boxed: () => options.boxed ?? true,
     policy: (servers) => servers,
     tell: (text, about) => told.push({ text, about: about.id }),
+    ...(options.phoneEnv ? { phoneEnv: options.phoneEnv } : {}),
     // The image's python has no `mcp` module: these start only in Iris's own box, where it is installed.
     start: async (name, server, botId) => {
       started.push(`${name}:${botId}`);
@@ -318,4 +321,31 @@ it("still forgets the sign-in when forgetting the server's Vault items fails", (
   const host = createMcpServersHost({ dataDir: data, cfg: () => cfg, persist: (next) => { cfg.mcpServers = next; }, bots: () => [IRIS], startsServers: () => true, boxed: () => false, policy: (servers) => servers, tell: () => {}, keys, forgetSignIn: (name) => forgotten.push(name) });
   expect(() => host.botDeleted("iris")).toThrow("vault write failed");
   expect(forgotten).toEqual(["linear_iris"]);
+});
+
+it("hands each bot's phone driver that bot's own phone, and nobody else's", async () => {
+  const phoneEnv = (botId: string) => ({ PH_ANDROID_SERIAL: `172.31.1.${botId === IRIS.id ? 2 : 3}:5555` });
+  const { host } = setup({ boxed: false, phone: true, phoneEnv });
+  host.boot();
+  await host.health.settled();
+  const phoneOf = (bot: { id: string; name: string }) => (host.mounted(bot).android as { env: Record<string, string> }).env.PH_ANDROID_SERIAL;
+  expect(phoneOf(IRIS)).toBe("172.31.1.2:5555");
+  expect(phoneOf(PAUL)).toBe("172.31.1.3:5555");
+});
+
+it("only fills the phone driver's environment, and only where the person left a value open", () => {
+  const phone = { command: "/usr/bin/node", args: ["--experimental-strip-types", "/opt/omb/server/drivers/phone-proxy.ts"], env: { PATH: "/opt/adb" } };
+  const servers = {
+    android: phone,
+    notes: { command: "npx", args: ["-y", "@x/notes-mcp"] },
+    linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: {} },
+  } as unknown as Record<string, McpServerSpec>;
+  const out = withPhoneEnv(servers, { PH_ANDROID_SERIAL: "172.31.1.2:5555" });
+  expect((out.android as { env: Record<string, string> }).env).toEqual({ PH_ANDROID_SERIAL: "172.31.1.2:5555", PATH: "/opt/adb" });
+  expect(out.notes, "a server that is not the phone driver is untouched").toBe(servers.notes);
+  expect(out.linear, "nor is one reached by URL").toBe(servers.linear);
+
+  const own = { android: { ...phone, env: { PH_ANDROID_SERIAL: "127.0.0.1:5555" } } } as unknown as Record<string, McpServerSpec>;
+  expect((withPhoneEnv(own, { PH_ANDROID_SERIAL: "172.31.1.2:5555" }).android as { env: Record<string, string> }).env.PH_ANDROID_SERIAL, "a serial the person set wins").toBe("127.0.0.1:5555");
+  expect(withPhoneEnv(servers, undefined), "a computer with no phone of its own changes nothing").toBe(servers);
 });

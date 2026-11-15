@@ -12,7 +12,27 @@ import { PHONE_STEP_TOOLS } from "../../shared/phone-steps.ts";
 import { createPhoneHold } from "../phone-screen/hold.ts";
 import { createPhoneGate } from "../routes/phone-gate.ts";
 import { TurnResources } from "../turn-resources.ts";
-import { TOOLS, callPhoneTool, createPhoneClaim, findPackages, launchTarget, parseDevices, parseLaunchablePackages, parseSteps, parseUiNodes, runSteps, typePhoneText, type PhoneStep } from "./phone-proxy.ts";
+import { TOOLS, callPhoneTool, createPhoneClaim, findPackages, isLocalSerial, launchTarget, parseDevices, parseLaunchablePackages, parseSteps, parseUiNodes, runSteps, typePhoneText, type PhoneStep } from "./phone-proxy.ts";
+
+describe("phone MCP addresses", () => {
+  it("trusts a phone on this computer, whether it answers on loopback or on the per-bot bridge", () => {
+    expect(isLocalSerial("127.0.0.1:5555")).toBe(true);
+    expect(isLocalSerial("[::1]:5555")).toBe(true);
+    expect(isLocalSerial("localhost:5555")).toBe(true);
+    // Every bot's own container sits on the private bridge: server/android-instances.ts pins the address there.
+    expect(isLocalSerial("172.31.1.2:5555")).toBe(true);
+    expect(isLocalSerial("172.31.254.254:5555")).toBe(true);
+  });
+
+  it("still refuses a phone somewhere else on the network", () => {
+    expect(isLocalSerial("192.168.1.40:5555")).toBe(false);
+    expect(isLocalSerial("10.0.0.7:5555")).toBe(false);
+    expect(isLocalSerial("172.32.1.2:5555")).toBe(false);
+    expect(isLocalSerial("emulator-5554")).toBe(false);
+    expect(isLocalSerial("USB123")).toBe(false);
+  });
+});
+>>>>>>> b04800b30 (feat(android): 安卓设备实例与网络/模拟器连接 + 中文名池)
 
 describe("phone MCP parsing", () => {
   it("keeps physical USB devices distinguishable from network and emulator transports", () => {
