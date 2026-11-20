@@ -343,3 +343,11 @@ same native cold-start and restart tests.
 Complete upstream notices and provenance are in
 [`third_party/browser`](../third_party/browser/README.md). The full Google
 Chrome distribution and its proprietary Widevine component are not bundled.
+
+## Releasing a desktop build
+
+A package that ships without `browser-engine` sends every user to the runtime
+download, which fails behind a network without access to GitHub or
+`storage.googleapis.com`. The step-by-step verification, the required files and
+the proxy variables the packaging machine needs are in
+[`publish-notes/RELEASE-CHECKLIST.md`](../publish-notes/RELEASE-CHECKLIST.md) §8.

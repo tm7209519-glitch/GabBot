@@ -113,3 +113,66 @@ pnpm package:linux   # Ubuntu: .deb + AppImage
 ```
 
 打包前先完成第 1、5 节的品牌名和更新源修改。产物在 `release/` 目录。
+
+打包会连带处理第 8 节的浏览器引擎，务必核对。
+
+---
+
+## 8. 打包必须自带浏览器引擎（否则用户用不了浏览器）
+
+bot 的浏览器是一个独立的 Chromium，不是用户电脑上的 Edge/Chrome。**它必须被打进安装包**：用户装完即用，不需要联网，也不需要代理。
+
+### 机制
+
+```
+pnpm package:win
+  └─ package:prepare
+       └─ pnpm build:browser          # 下载 + 校验 vendor 归档
+            └─ dist-native/browser/win32-x64
+                 └─ electron-builder 复制到 resources/browser-engine
+```
+
+| 组件 | 版本（钉死） | 大小 |
+|---|---|---|
+| `agent-browser` 引擎 | 0.36.0-omb.1 | 13 MB |
+| `chrome-headless-shell` | 153.0.8010.47 | 120 MB |
+
+运行时 `server/browser-engine.ts` 会优先找这个内置包；找到就直接用，日志打印 `agent-browser: the bundled browser is ready; no download needed`。
+
+### 打包后必须核对
+
+安装包解开后，`resources/browser-engine/` 里必须同时存在：
+
+- `manifest.json`
+- `agent-browser.exe`（macOS/Linux 无 `.exe`）
+- `chrome-headless-shell-*/chrome-headless-shell.exe`
+
+缺任意一个，包就是坏的——用户第一次用浏览器功能时会去网上下载，国内没代理直接 `fetch failed`（开发时已经踩过这个坑）。
+
+### 打包机的前置条件
+
+`build:browser` 要访问两个境外地址：GitHub Releases 和 `storage.googleapis.com`。**打包机必须有可用网络**，需要代理时：
+
+```powershell
+$env:HTTPS_PROXY='http://127.0.0.1:6789'
+$env:HTTP_PROXY='http://127.0.0.1:6789'
+$env:NODE_USE_ENV_PROXY='1'   # 关键：Node 的 fetch 默认不读代理变量
+pnpm package:win
+```
+
+`NODE_USE_ENV_PROXY` 漏了会报 `fetch failed`，而且报错里看不出是代理问题。
+
+### 体积影响
+
+安装包增大约 130–160 MB（压缩后），用户安装后磁盘占用约 700 MB（含 Chromium 完整包、headless shell、ffmpeg）。这是刻意取舍：换来"装完即用、无需联网"。
+
+### 相关文件
+
+| 关注点 | 位置 |
+|---|---|
+| 归档清单与 sha256 钉死 | `server/browser-bundle-release.ts` |
+| 下载/校验/落盘 | `scripts/prepare-browser.mjs` |
+| 运行时查找顺序 | `server/browser-engine.ts`（`resolveAgentBrowserBinary`） |
+| 打进安装包的映射 | `electron-builder.yml`（`dist-native/browser/<target>` → `browser-engine`） |
+| 完整说明 | `docs/browser-packaging.md` |
+
