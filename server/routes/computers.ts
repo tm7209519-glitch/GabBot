@@ -8,6 +8,7 @@ import {
   containerComputerExists,
   containerComputerScreenshot,
   containerComputerStatus,
+  containerRuntimeStatus,
   SHARED_LOCAL_VM_TARGET,
   setupCommands,
   type LocalVmTarget,
@@ -16,6 +17,7 @@ import {
 import { viewerTargetId } from "../../shared/desktop-viewer.ts";
 import { localVmViewerStatus } from "../desktop-viewer-targets.ts";
 import { keepFirefoxProfileBeforeRemove } from "../local-vm-profiles.ts";
+import type { LocalVmOccupant } from "../local-vm-seats.ts";
 import type { ComputerIdleTimer } from "../computer-idle.ts";
 import type { LocalVmLease } from "../local-vm-lease.ts";
 import { redactSecretsInText } from "../redact.ts";
@@ -63,6 +65,10 @@ export interface ComputerRouteDeps {
   localVmPayload(target: LocalVmTarget, auth: RequestAuth): Promise<unknown>;
   localVmInventoryPayload(): Promise<unknown>;
   existingPerBotLocalVmCount(runtime: Runtime): Promise<number>;
+  /** Whose desktops hold a seat, so a refusal can name them instead of just stating the limit. */
+  perBotLocalVmOccupants(runtime: Runtime): Promise<LocalVmOccupant[]>;
+  /** Gives back seats nobody is using before a refusal; returns what it released. */
+  reclaimStalePerBotLocalVms(runtime: Runtime, keepBotId?: string): Promise<LocalVmOccupant[]>;
   teamComputersPayload(): Promise<unknown>;
   teamComputerInUse(computer: TeamComputerRecord): boolean;
   managedBoatOwners(): boat.ManagedBoatOwner[];
@@ -92,6 +98,7 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
     computerProviderConfigTransitions, localVmActiveThreads, localVmLifecycleBusy, localVmSeen, localVmImageBusy,
     localVmProvisionBusy, localVmModeChangeBusy, localVmOwnerBusy, localVmIdleMs, localVmLeaseFor, localVmIdleFor,
     localVmTargetForBot, localVmTargetForStatus, localVmPayload, localVmInventoryPayload, existingPerBotLocalVmCount,
+    perBotLocalVmOccupants, reclaimStalePerBotLocalVms,
     teamComputersPayload, teamComputerInUse, managedBoatOwners, providerTransitionMessage, botHasActiveTurn,
     localVmLeaseKey, botComputerControlSnapshot, computerPreviewBot, computerPreviewSurface,
     claimTeamComputerLifecycle, claimBotComputerLifecycle, claimBoatInventoryRequest, claimManagedBoatMutation,
@@ -101,6 +108,26 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
   // A map owner is a bot id or a team computer's key; a bot's hold may sit on the shared desktop's key.
   const frames = createComputerFramesRoutes({ ...deps, computerControl: { snapshot: botComputerControlSnapshot } });
   const recovery = createCloudComputerRecoveryRoutes({ ...deps, botComputerControlKey: deps.cloudComputerOwner });
+
+  /**
+   * A seat for a new per-bot desktop. Desktops nobody has used for days are given back first, so a bot is never
+   * blocked by abandoned ones; a refusal then names who still holds a seat instead of only stating the limit.
+   */
+  async function claimPerBotLocalVmSeat(
+    runtime: Runtime,
+    keepBotId: string,
+  ): Promise<{ error: string; max_instances: number; occupants: LocalVmOccupant[] } | null> {
+    const max = localVmMaxInstances(cfg);
+    if ((await existingPerBotLocalVmCount(runtime)) < max) return null;
+    await reclaimStalePerBotLocalVms(runtime, keepBotId);
+    if ((await existingPerBotLocalVmCount(runtime)) < max) return null;
+    return {
+      error: `The per-bot Local VM limit is ${max} — delete an unused bot VM or raise the limit in App Settings`,
+      max_instances: max,
+      occupants: await perBotLocalVmOccupants(runtime),
+    };
+  }
+
   return async (context) => {
     if (await usage(context) !== PASS) return;
     if (await frames(context) !== PASS) return;
@@ -296,6 +323,23 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
       res.setHeader("cache-control", "private, no-store");
       return json(res, 200, await localVmInventoryPayload());
     }
+    // Giving back seats belongs to this machine's owner: it deletes other bots' desktops, though only the ones
+    // nobody has used for days and whose sign-ins are moved into their workspace first.
+    if (method === "POST" && path === "/api/local-computer/reclaim") {
+      if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
+        return json(res, 415, { error: "content-type must be application/json" });
+      }
+      if (!auth.scopes.includes("admin")) return json(res, 403, { error: "only this computer's owner can clean up unused desktops" });
+      const runtime = await containerRuntimeStatus();
+      if (!runtime.runtime || !runtime.daemonUp) {
+        return json(res, 409, { error: runtime.runtime ? `Start ${runtime.runtime} first` : "Install a supported container runtime first" });
+      }
+      const removed = await reclaimStalePerBotLocalVms(runtime.runtime);
+      return json(res, 200, {
+        removed: removed.map((occupant) => ({ botId: occupant.botId, name: occupant.name })),
+        remaining: await existingPerBotLocalVmCount(runtime.runtime),
+      });
+    }
     m = path.match(/^\/api\/local-computer\/(pull|run|start|stop|remove)$/);
     if (m && method === "POST") {
       // JSON-only makes these non-simple requests: a hostile page cannot form-post them, and with no CORS the preflight stops them.
@@ -390,12 +434,8 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
           const before = await containerComputerStatus(undefined, undefined, target);
           if (!before.runtime) return json(res, 409, { error: before.problem ?? "No container runtime is installed" });
           if (!(await containerComputerExists(before.runtime, target))) {
-            const count = await existingPerBotLocalVmCount(before.runtime);
-            if (count >= localVmMaxInstances(cfg)) {
-              return json(res, 409, {
-                error: `The per-bot Local VM limit is ${localVmMaxInstances(cfg)} — delete an unused bot VM or raise the limit in App Settings`,
-              });
-            }
+            const seats = await claimPerBotLocalVmSeat(before.runtime, bot.id);
+            if (seats) return json(res, 409, seats);
           }
         }
         if (action === "remove") await keepSignInsBeforeRemove(target);

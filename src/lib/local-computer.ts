@@ -175,3 +175,38 @@ export function autoSelectsLocalComputer({
 }): boolean {
   return platform !== "linux" && computer !== "cloud" && capabilitiesReady && localSelectable;
 }
+
+/** One bot's private desktop as a seat-limit refusal reports it: who holds a seat, and whether it is free to take back. */
+export interface LocalVmOccupant {
+  botId: string;
+  name: string;
+  container: "running" | "stopped";
+  ready: boolean;
+  inUse: boolean;
+  stoppedAt: string | null;
+  reclaimable: boolean;
+}
+
+/** Reads the seat list out of a refusal body. Anything unexpected reads as "no list": a refusal must never invent bots. */
+export function localVmOccupantsFrom(body: unknown): LocalVmOccupant[] | null {
+  if (!body || typeof body !== "object") return null;
+  const rows = (body as { occupants?: unknown }).occupants;
+  if (!Array.isArray(rows)) return null;
+  const parsed = rows.flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const record = row as Record<string, unknown>;
+    const { botId, name, container } = record;
+    if (typeof botId !== "string" || typeof name !== "string") return [];
+    if (container !== "running" && container !== "stopped") return [];
+    return [{
+      botId,
+      name,
+      container,
+      ready: record.ready === true,
+      inUse: record.inUse === true,
+      stoppedAt: typeof record.stoppedAt === "string" ? record.stoppedAt : null,
+      reclaimable: record.reclaimable === true,
+    } satisfies LocalVmOccupant];
+  });
+  return parsed.length > 0 ? parsed : null;
+}

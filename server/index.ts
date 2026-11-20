@@ -425,8 +425,9 @@ import { desktopComputer, thisComputerNotReadyError } from "./desktop-computer.t
 import { askToUseYourComputer, cancelYourComputerAsks, claimWithYourComputerConsent, dismissStaleYourComputerCards, yourComputerCallFrom, yourComputerWaiting, type YourComputerBus } from "./your-computer-consent.ts";
 import { createComputerAsksHost } from "./host/computer-asks-host.ts";
 import { discoverExistingPerBotLocalVms, localVmInventoryEntry } from "./local-vm-inventory.ts";
+import { perBotLocalVmOccupants, reclaimStalePerBotLocalVms } from "./local-vm-seats.ts";
 import { createLocalVmUpdater, LOCAL_VM_UPDATING_PROBLEM, recoverLocalVms, VPS_OUTDATED_HINT, vpsDesktopOutdated, withoutHostWhileUpdating } from "./desktop-updates.ts";
-import { keepInstalledAppsBeforeRemove } from "./local-vm-profiles.ts";
+import { keepFirefoxProfileBeforeRemove, keepInstalledAppsBeforeRemove } from "./local-vm-profiles.ts";
 import { localVmStopReason, recordLocalVmIdleStop } from "./local-vm-stop-reason.ts";
 import { ComputerIdleTimer } from "./computer-idle.ts";
 import { CLOUD_COMPUTER_DID_NOT_START, CLOUD_COMPUTER_START_BUDGET_MS, CLOUD_COMPUTER_STARTING, createCloudComputerPower, type CloudComputerReadyHooks } from "./host/cloud-computer-power.ts"; import { usedByAnotherBot } from "./host/cloud-computer-users.ts"; import { ownCloudComputer, resetBotCloudComputer } from "./host/cloud-computer-reset.ts"; import { createCloudComputerResetAsks, noOwnCloudComputer } from "./host/cloud-computer-reset-asks.ts";
@@ -11598,6 +11599,28 @@ async function existingPerBotLocalVmCount(runtime: Runtime) {
   return (await discoverExistingPerBotLocalVms(store.bots, runtime)).length;
 }
 
+/** What a seat-limit refusal has to show: whose desktop holds a seat, and whether it can be released without asking. */
+function perBotLocalVmSeatProbe(runtime: Runtime) {
+  return {
+    bots: store.bots,
+    runtime,
+    status: (target: LocalVmTarget) => containerComputerStatus(undefined, undefined, target),
+    inUse: (target: LocalVmTarget) => Boolean(localVmLeaseFor(target).current(localVmOwnerBusy))
+      || localVmActiveThreads.has(target.key)
+      || localVmLifecycleBusy.has(target.key),
+  };
+}
+
+/** A seat is only worth taking back if the desktop keeps what its bot would miss: sign-ins, and installed apps when configured. */
+async function removePerBotLocalVm(target: LocalVmTarget) {
+  const before = await containerComputerStatus(undefined, undefined, target);
+  const stop = () => containerComputerAction("stop", undefined, undefined, target);
+  await keepFirefoxProfileBeforeRemove(target, before, stop);
+  if (localVmPreservesInstalledApps(cfg)) await keepInstalledAppsBeforeRemove(target, { ...before, container: "stopped" }, stop);
+  localVmIdleFor(target).cancel();
+  return containerComputerAction("remove", undefined, undefined, target, localVmResources(cfg));
+}
+
 async function perBotLocalVmCountForModeChange(): Promise<number | null> {
   const targets = [...new Map(store.bots.map((bot) => {
     const target = perBotLocalVmTarget(bot.id);
@@ -12301,6 +12324,10 @@ ROUTES.push(createComputerRoutes({
   localVmModeChangeBusy: { get: () => localVmModeChangeBusy },
   localVmOwnerBusy, localVmIdleMs, localVmLeaseFor, localVmIdleFor, localVmTargetForBot, localVmTargetForStatus,
   localVmPayload, localVmInventoryPayload, existingPerBotLocalVmCount, teamComputersPayload, teamComputerInUse,
+  perBotLocalVmOccupants: (runtime) => perBotLocalVmOccupants(perBotLocalVmSeatProbe(runtime)),
+  reclaimStalePerBotLocalVms: (runtime, keepBotId) => reclaimStalePerBotLocalVms({
+    ...perBotLocalVmSeatProbe(runtime), remove: removePerBotLocalVm, keepBotId,
+  }),
   managedBoatOwners, providerTransitionMessage, botHasActiveTurn, localVmLeaseKey: sharedVm.leaseKey, botComputerControlSnapshot: sharedVm.snapshot,
   computerPreviewBot, computerPreviewSurface, claimTeamComputerLifecycle, claimBotComputerLifecycle,
   claimBoatInventoryRequest, claimManagedBoatMutation, claimManagedVpsMutation, cloudComputerUsed: owner => cloudComputerPower.used(owner), boatRecovery, cloudComputerOwner: botComputerControlKey,

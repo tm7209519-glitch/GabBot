@@ -39,7 +39,7 @@ import { FullScreenButton } from "./FullScreenButton"; import { LocalScreenPrevi
 import { LinuxLocalControl } from "./LinuxLocalControl";
 import { MacLocalControl } from "./MacLocalControl"; import { WindowsLocalControl } from "./WindowsLocalControl";
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
-import { busyBoatView, instanceSupportsLocalComputer, localComputerDisabledReason, localComputerSelectable, pageOnRemoteServer, persistedComputerSelectionMatches, isReadyBoatState, resolveBoatPanelAction, shouldPollCloudPreview } from "@/lib/local-computer";
+import { busyBoatView, instanceSupportsLocalComputer, localComputerDisabledReason, localComputerSelectable, localVmOccupantsFrom, pageOnRemoteServer, persistedComputerSelectionMatches, isReadyBoatState, resolveBoatPanelAction, shouldPollCloudPreview, type LocalVmOccupant } from "@/lib/local-computer";
 import { moveBetweenTabs, PANEL_TABS, panelTabProps, scrollTabsWithWheel, TAB_PANEL_FOCUS, tabPanelProps, useAndroidTabFallback } from "./computer-panel-tabs";
 import { releaseComputerPanelFocus, useComputerPanelEntry } from "@/lib/computer-panel-focus";
 import { PANEL_MIN_WIDTH, useComputerPanelResize } from "./computer-panel-resize";
@@ -247,6 +247,9 @@ export function ComputerPanel({
   const [controlPending, setControlPending] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [error, setError] = useState<Error | string | null>(null);
+  // Only set when the server refused on the per-bot limit: it names the desktops holding a seat.
+  const [vmOccupants, setVmOccupants] = useState<LocalVmOccupant[] | null>(null);
+  const [occupantsBusy, setOccupantsBusy] = useState(false);
   const errorText = panelErrorText(error);
   const advanced = useAdvancedMode();
   const [storedPanelView, setPanelView] = useState<ComputerPanelView>(() => readComputerPanelView(bot.id));
@@ -973,6 +976,7 @@ export function ComputerPanel({
     vmActionController.current = controller;
     setPending(action);
     setError(null);
+    setVmOccupants(null);
     vmReadinessAttempts.current = 0;
     try {
       if (action === "vm-recreate" || action === "vm-delete") {
@@ -994,6 +998,7 @@ export function ComputerPanel({
         const status = await waitForLocalVmReady(started, () => api(threadPath("local-computer"), { signal: controller.signal }), controller.signal);
         if (!status.ready) throw new Error(status.problem ?? t("computer.err.vmNotReady"));
         setVmStatus(status);
+        setVmOccupants(null);
         setPhase("vm");
       } else {
         setVmStatus((current) => current ? { ...current, container: "missing", ready: false } : current);
@@ -1001,7 +1006,12 @@ export function ComputerPanel({
       }
     } catch (e) {
       if (controller.signal.aborted) return;
-      setError(e instanceof Error ? e.message : String(e));
+      // A seat-limit refusal names the desktops in the way; the panel then offers to free one instead of a dead end.
+      const occupants = e instanceof ApiError ? localVmOccupantsFrom(e.body) : null;
+      setVmOccupants(occupants);
+      setError(occupants
+        ? t("vm.seat.limit", { max: (e as ApiError).body?.max_instances as number ?? vmStatus?.max_instances ?? 2 })
+        : e instanceof Error ? e.message : String(e));
       setPhase("vm-unavailable");
     } finally {
       if (vmActionController.current === controller && !controller.signal.aborted) {
@@ -1012,8 +1022,47 @@ export function ComputerPanel({
     }
   };
 
-  const replaceVpsComputer = async () => {
-    if (!window.confirm(t("computer.confirm.replaceVps", { name: bot.name }))) return;
+  /** Frees the seat one desktop holds, then takes it: the person asked to create, not to go hunting in Settings. */
+  const freeOccupant = async (occupant: LocalVmOccupant) => {
+    setOccupantsBusy(true);
+    setError(null);
+    try {
+      await api(`/api/bots/${occupant.botId}/local-computer/remove`, { method: "POST", body: "{}" });
+      const remaining = (vmOccupants ?? []).filter((row) => row.botId !== occupant.botId);
+      setVmOccupants(remaining.length > 0 ? remaining : null);
+      setOccupantsBusy(false);
+      if (remaining.length === 0) await runVmAction("vm-create");
+    } catch (e) {
+      setOccupantsBusy(false);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  /** Gives back every seat nobody has used for days, then takes one. */
+  const reclaimSeats = async () => {
+    setOccupantsBusy(true);
+    setError(null);
+    try {
+      const result = await api<{ removed: Array<{ botId: string; name: string }> }>("/api/local-computer/reclaim", { method: "POST", body: "{}" });
+      setOccupantsBusy(false);
+      if (result.removed.length === 0) {
+        setError(t("vm.seat.noneReclaimable"));
+        return;
+      }
+      const removed = new Set(result.removed.map((row) => row.botId));
+      setVmOccupants((current) => {
+        const remaining = (current ?? []).filter((row) => !removed.has(row.botId));
+        return remaining.length > 0 ? remaining : null;
+      });
+      setError(t("vm.seat.reclaimed", { count: result.removed.length }));
+      await runVmAction("vm-create");
+    } catch (e) {
+      setOccupantsBusy(false);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const replaceVpsComputer = async () => {    if (!window.confirm(t("computer.confirm.replaceVps", { name: bot.name }))) return;
     setPending("vps-replace");
     setError(null);
     try {
@@ -1512,6 +1561,36 @@ export function ComputerPanel({
         {errorText && !cloudRefused && (
           <div className="mt-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
             {errorText}
+          </div>
+        )}
+        {vmOccupants && vmOccupants.length > 0 && (
+          <div className="mt-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12px]">
+            <ul className="flex flex-col gap-1.5">
+              {vmOccupants.map((occupant) => (
+                <li key={occupant.botId} className="flex items-center justify-between gap-2">
+                  <span className="text-danger">
+                    {occupant.name} · {t(occupant.container === "running" ? "vm.seat.running" : "vm.seat.stopped")}
+                    {occupant.inUse ? ` · ${t("vm.state.inUse")}` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void freeOccupant(occupant)}
+                    disabled={occupantsBusy || occupant.inUse}
+                    className="rounded-md bg-control px-2 py-1 text-[11px] text-ink hover:bg-raised-hover disabled:opacity-50"
+                  >
+                    {t("vm.seat.delete")}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              onClick={() => void reclaimSeats()}
+              disabled={occupantsBusy || !vmOccupants.some((occupant) => occupant.reclaimable)}
+              className="mt-2 rounded-md bg-control px-2 py-1 text-[11px] text-ink hover:bg-raised-hover disabled:opacity-50"
+            >
+              {t("vm.seat.reclaim")}
+            </button>
           </div>
         )}
         {(boatKeyShown || (phase === "unconfigured" && cloudView.action?.id === "add-boat-key")) && (

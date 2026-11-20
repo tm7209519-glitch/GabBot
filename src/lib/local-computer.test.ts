@@ -7,6 +7,7 @@ import {
   instanceSupportsLocalComputer,
   localComputerDisabledReason,
   localComputerSelectable,
+  localVmOccupantsFrom,
   persistedComputerSelectionMatches,
   resolveBoatPanelAction,
   shouldPollCloudPreview,
@@ -321,5 +322,28 @@ describe("what the person reads about using this computer", () => {
     for (const [key, text] of shown) expect(text, key).not.toMatch(/DevTools|profile[- ]access|grant\b|bind to|\bCUA\b|Cua Driver|Boat key/i);
     // Boat makes the cloud desktops, and is named where they are offered.
     expect((en as Record<string, string>)["place.view.ccNeedsKey.line"]).toContain("from Boat");
+  });
+});
+
+describe("per-bot seat refusals", () => {
+  it("reads the seat list a refusal carries", () => {
+    const occupants = localVmOccupantsFrom({
+      occupants: [
+        { botId: "a", name: "Ada", container: "stopped", ready: false, inUse: false, stoppedAt: "2026-11-12T00:00:00.000Z", reclaimable: true },
+        { botId: "b", name: "Bo", container: "running", ready: true, inUse: true, stoppedAt: null, reclaimable: false },
+      ],
+    });
+
+    expect(occupants).toEqual([
+      { botId: "a", name: "Ada", container: "stopped", ready: false, inUse: false, stoppedAt: "2026-11-12T00:00:00.000Z", reclaimable: true },
+      { botId: "b", name: "Bo", container: "running", ready: true, inUse: true, stoppedAt: null, reclaimable: false },
+    ]);
+  });
+
+  it("never invents a desktop out of a malformed refusal", () => {
+    expect(localVmOccupantsFrom(null)).toBeNull();
+    expect(localVmOccupantsFrom({})).toBeNull();
+    expect(localVmOccupantsFrom({ occupants: "two" })).toBeNull();
+    expect(localVmOccupantsFrom({ occupants: [{ botId: "a" }, { name: "Bo" }, { botId: "c", name: "Cy", container: "gone" }] })).toBeNull();
   });
 });
