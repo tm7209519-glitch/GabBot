@@ -45,7 +45,7 @@ export const ANDROID_BOOT_TIMEOUT_MS = 150_000;
 export type CommandRunner = (command: string, args: string[], timeout?: number) => Promise<{ stdout: string; stderr: string }>;
 
 /** node's execFile options object, so a bare number timeout cannot be mistaken for it. */
-const exec = (command: string, args: string[], timeout: number) =>
+const exec = (command: string, args: string[], timeout = 30_000) =>
   run(command, args, { timeout, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }) as unknown as Promise<{ stdout: string; stderr: string }>;
 
 export interface AndroidInstance {

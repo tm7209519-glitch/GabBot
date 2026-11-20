@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { perBotLocalVmTarget, type ContainerComputerStatus } from "./container-computer.ts";
+import { perBotLocalVmTarget, type ContainerComputerStatus, type LocalVmTarget } from "./container-computer.ts";
 import { perBotLocalVmOccupants, reclaimStalePerBotLocalVms, RECLAIM_STOPPED_LOCAL_VM_MS } from "./local-vm-seats.ts";
 
 const NOW = Date.parse("2026-11-16T04:00:00.000Z");
@@ -65,7 +65,7 @@ describe("per-bot Local VM seats", () => {
   });
 
   it("gives back only the seats nobody has used for the reclaim window", async () => {
-    const remove = vi.fn(async () => undefined);
+    const remove = vi.fn(async (_target: LocalVmTarget) => undefined);
     const removed = await reclaimStalePerBotLocalVms({ ...probe({
       stale: stoppedDaysAgo(4),
       fresh: stoppedDaysAgo(1),
@@ -73,11 +73,11 @@ describe("per-bot Local VM seats", () => {
 
     expect(removed.map((occupant) => occupant.botId)).toEqual(["stale"]);
     expect(remove).toHaveBeenCalledTimes(1);
-    expect(remove.mock.calls[0]?.[0]).toEqual(perBotLocalVmTarget("stale"));
+    expect(remove.mock.calls[0]?.[0] as unknown).toEqual(perBotLocalVmTarget("stale"));
   });
 
   it("never reclaims the desktop being created, one in use, or one whose stop time it cannot read", async () => {
-    const remove = vi.fn(async () => undefined);
+    const remove = vi.fn(async (_target: LocalVmTarget) => undefined);
     const unreadable = { ...stoppedDaysAgo(9), stopped_at: "not a date" } as ContainerComputerStatus;
 
     const removed = await reclaimStalePerBotLocalVms({ ...probe({
@@ -91,7 +91,7 @@ describe("per-bot Local VM seats", () => {
   });
 
   it("honours a shorter window when one is passed", async () => {
-    const remove = vi.fn(async () => undefined);
+    const remove = vi.fn(async (_target: LocalVmTarget) => undefined);
     const removed = await reclaimStalePerBotLocalVms({ ...probe({ fresh: stoppedDaysAgo(1) }), remove, staleMs: 60 * 60_000 });
 
     expect(removed.map((occupant) => occupant.botId)).toEqual(["fresh"]);

@@ -33,7 +33,7 @@ Object.defineProperty(globalThis.navigator, "language", { value: "en", configura
 // Windows will not remove a directory holding an open SQLite database: close it before the reset.
 // A DOM test file (happy-dom) never opens the store, and vite cannot bundle node:sqlite for a browser
 // target — importing it there fails the whole file. Only the node environment touches the database.
-const store = typeof document === "undefined" ? await import("../message-db.ts") : null;
+const store = "document" in globalThis ? null : await import("../message-db.ts");
 const closeMessageDb = store?.closeMessageDb ?? (() => {});
 afterEach(closeMessageDb);
 

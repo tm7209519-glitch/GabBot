@@ -19,7 +19,7 @@ let latest: AndroidUsbDevicesStatus;
 const bridge = { status: vi.fn(async () => ({ available: true, devices: [] })), frame: vi.fn(async () => ({ serial: "", dataUrl: "" })), input: vi.fn(async () => {}) };
 
 function Probe({ serverPhones = true }: { serverPhones?: boolean }) {
-  latest = useAndroidUsbDevices(serverPhones);
+  latest = useAndroidUsbDevices({ serverPhones });
   return null;
 }
 
