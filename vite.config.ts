@@ -82,9 +82,12 @@ export default defineConfig({
     host: "127.0.0.1",
     port: Number(process.env.OMB_UI_PORT) || 5199,
     // packager output lands inside the repo — its HTML files must never
-    // trigger dev full-page reloads
+    // trigger dev full-page reloads. dist-native holds the staged CUA driver:
+    // watching a binary Windows keeps open kills the dev server with EBUSY.
+    // An editor's atomic write leaves a `.X.tmpdir` beside the file it replaces;
+    // fs.watch cannot watch that on Windows either.
     watch: {
-      ignored: ["**/release/**", "**/build/**", "**/dist/**", "**/electron/resources/**", "**/.tmp-dev-data/**"],
+      ignored: ["**/release/**", "**/build/**", "**/dist/**", "**/dist-native/**", "**/electron/resources/**", "**/.tmp-dev-data/**", "**/*.tmpdir/**"],
     },
     // the harness server owns every provider process; the app only ever
     // talks to /api — clients hold no transports
