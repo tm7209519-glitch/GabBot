@@ -81,7 +81,7 @@ import { RoomTurnDeadline, RoomTurnStallRegistry, effectiveRoomTurnTimeoutMinute
 import { roomTurnEnd, type RoomClaimEnd } from "./room-turn-end.ts";
 import { applyHoldDirective, classifyHoldDirective, heldMemberLine, rememberHeldMessage, stopWordPlacement } from "./room-holds.ts";
 import { refusalBody, refusalText, USER_ERROR, userError, userErrorFields, userErrorThrown } from "./user-errors.ts";
-import { chatNotice, failedNoticeTool, noticeTool, runtimeNoticeTool } from "./chat-notices.ts";
+import { chatNotice, failedNoticeTool, noticeLine, noticeTool, runtimeNoticeTool } from "./chat-notices.ts";
 import type { ServerErrorBody } from "../shared/server-text.ts";
 import { emailSignInRoute } from "./routes/email-sign-in.ts";
 import { createPersonStop } from "./host/person-stop.ts";
@@ -425,7 +425,7 @@ import { desktopComputer, thisComputerNotReadyError } from "./desktop-computer.t
 import { askToUseYourComputer, cancelYourComputerAsks, claimWithYourComputerConsent, dismissStaleYourComputerCards, yourComputerCallFrom, yourComputerWaiting, type YourComputerBus } from "./your-computer-consent.ts";
 import { createComputerAsksHost } from "./host/computer-asks-host.ts";
 import { discoverExistingPerBotLocalVms, localVmInventoryEntry } from "./local-vm-inventory.ts";
-import { perBotLocalVmOccupants, reclaimStalePerBotLocalVms } from "./local-vm-seats.ts";
+import { LocalVmSeatLimitError, localVmSeatHolders, localVmSeatLimitNote, perBotLocalVmOccupants, reclaimStalePerBotLocalVms, type LocalVmOccupant, type LocalVmSeatLimit } from "./local-vm-seats.ts";
 import { createLocalVmUpdater, LOCAL_VM_UPDATING_PROBLEM, recoverLocalVms, VPS_OUTDATED_HINT, vpsDesktopOutdated, withoutHostWhileUpdating } from "./desktop-updates.ts";
 import { keepFirefoxProfileBeforeRemove, keepInstalledAppsBeforeRemove } from "./local-vm-profiles.ts";
 import { localVmStopReason, recordLocalVmIdleStop } from "./local-vm-stop-reason.ts";
@@ -7885,7 +7885,14 @@ async function beginTurn(
       let browserCapture: (() => Promise<{ png: string; format: string }>) | null = null;
       let computerKind: "box" | "vps" | "vm" | "local" | null = null;
       let autoVpsProblem: string | null = null;
-      let autoVpsReachable: boolean | undefined, autoVpsOutdated = false, vmUpdateNote = "";
+      let autoVpsReachable: boolean | undefined, autoVpsOutdated = false, vmUpdateNote = "", vmSeatLimitNote = "";
+      /** Capacity, never a broken desktop: the turn answers anyway, and one message in this conversation says what frees a seat. */
+      const skipForLocalVmSeatLimit = (limit: LocalVmSeatLimit) => {
+        vmSeatLimitNote = localVmSeatLimitNote(limit);
+        const holders = localVmSeatHolders(limit.occupants);
+        store.appendMessage(threadId, { role: "bot", kind: "text",
+          ...noticeLine(holders ? "chat.notice.vmSeatsTaken" : "chat.notice.vmSeatsTakenUnnamed", { bot: bot.name, max: limit.max, ...(holders ? { holders } : {}) }) });
+      };
       /** A capture in flight after another thread owns the shared desktop would picture its work under this bot's name. */
       const localVmPreviewFor = (localVmTarget: LocalVmTarget, claimThreadId: string) => () => {
         const owner = localVmLeaseFor(localVmTarget).current(localVmOwnerBusy);
@@ -7939,6 +7946,7 @@ async function beginTurn(
         }
         if (!localVm.ready || !localVm.runtime) {
           dropLease();
+          if (localVm.seatLimit) throw new LocalVmSeatLimitError(localVm.seatLimit.max, localVm.seatLimit.occupants);
           throw new Error(`${localVm.problem ?? "the Local VM is not ready"} (Settings → Desktops & browser)`);
         }
         // Re-validate after the readiness walk, so a turn never attaches MCP to a desktop another turn now owns.
@@ -8069,10 +8077,14 @@ async function beginTurn(
           return false;
         }
       };
-      // An explicit place that cannot be attached fails the turn; it never quietly moves the work elsewhere.
+      // An explicit place that cannot be attached fails the turn; it never quietly moves the work elsewhere. A private
+      // desktop that only lacks a free seat is different: capacity is the person's choice to make, and their chat goes on.
       try {
         if (wants === "vm") {
-          if (await attachLocalVm(true)) computerKind = "vm";
+          // A model that cannot drive a desktop has nothing to send to one, so it hears that, not the capacity.
+          const seatRefusal = mountsComputerMcp ? await localVmSeatRefusal({ ...localVmTargetForThread(bot.id, threadId) }) : null;
+          if (seatRefusal) { skipForLocalVmSeatLimit(seatRefusal); wants = "off"; }
+          else if (await attachLocalVm(true)) computerKind = "vm";
         } else if (wants === "local") {
           integrations.localComputer = await mountHostComputer(resourceOwner, bot.id, mountsLocalComputer, surfaceLazyClaimRejection("this computer"), () => placeSource === "auto-pin" && liveApprovalMode(bot, threadId, commsDepth > 0) !== "full", savedSteps.journals(directRequestOwners.get(threadId)));
           computerKind = "local";
@@ -8126,7 +8138,9 @@ async function beginTurn(
           throw new Error("the cloud computer could not be created or reached");
         }
       } catch (error) {
-        skipComputer(!namedPlace || !placeSource ? error : await asPlaceFailure(error, namedPlace, placeSource, bot, cloudBackend));
+        // A seat taken between the check above and the start is the same news, not a failed conversation.
+        if (error instanceof LocalVmSeatLimitError && namedPlace === "vm") { skipForLocalVmSeatLimit(error); wants = "off"; }
+        else skipComputer(!namedPlace || !placeSource ? error : await asPlaceFailure(error, namedPlace, placeSource, bot, cloudBackend));
       } setup.lap("computer");
 
       // Electron owns cua-driver and its TCC attribution; the harness only reads its running connection descriptor.
@@ -8283,7 +8297,7 @@ async function beginTurn(
         { id: "shell", label: "Long-running commands", text: worksInWorkspace ? longCommandsPrompt(computerPromptKind) : "" },
         { id: "computer", label: "Computer", text: computerPrompt(computerPromptKind) },
         { id: "team-computer", label: "Team computer", text: teamComputerPrompt(teamComputer) },
-        { id: "plan", label: "Surface", text: surfacePrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: plan.note + vpsUnavailableNote + vmUpdateNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : "") + (computerSelectionTurns.get(threadId)?.handoff && !integrations.browser ? HANDOFF_BROWSER_NOTE : ""), canSelect: computerSelectionTurns.has(threadId) && !computerSelectionTurns.get(threadId)?.handoff, selectionRules: !selectionRulesStable, cloudHome: Boolean(CLOUD_HOME), botOpened: plan.botOpened, ownComputer: CLOUD_HOME && integrations.agents && lendingEnabled() ? sharedComputers.known(CLOUD_HOME_LENDER) : undefined, thisComputer: !CLOUD_HOME && bot.computer !== "off" && !inheritedTeamComputer(bot) && shouldMountLocalComputer({ requested: "local", providerSupportsLocal: instance.adapter.capabilities.localComputerMcp === true }) ? { bot: bot.name, botId: bot.id, platform: process.platform } : undefined }) }, { id: "computer-selection", label: "Choosing a computer", text: selectionRulesStable ? computerSelectionPrompt({ cloudHome: Boolean(CLOUD_HOME) }) : "" },
+        { id: "plan", label: "Surface", text: surfacePrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: plan.note + vpsUnavailableNote + vmUpdateNote + vmSeatLimitNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : "") + (computerSelectionTurns.get(threadId)?.handoff && !integrations.browser ? HANDOFF_BROWSER_NOTE : ""), canSelect: computerSelectionTurns.has(threadId) && !computerSelectionTurns.get(threadId)?.handoff, selectionRules: !selectionRulesStable, cloudHome: Boolean(CLOUD_HOME), botOpened: plan.botOpened, ownComputer: CLOUD_HOME && integrations.agents && lendingEnabled() ? sharedComputers.known(CLOUD_HOME_LENDER) : undefined, thisComputer: !CLOUD_HOME && bot.computer !== "off" && !inheritedTeamComputer(bot) && shouldMountLocalComputer({ requested: "local", providerSupportsLocal: instance.adapter.capabilities.localComputerMcp === true }) ? { bot: bot.name, botId: bot.id, platform: process.platform } : undefined }) }, { id: "computer-selection", label: "Choosing a computer", text: selectionRulesStable ? computerSelectionPrompt({ cloudHome: Boolean(CLOUD_HOME) }) : "" },
         { id: "cloud-home", label: "My Cloud", text: CLOUD_HOME ? cloudHomePrompt(Boolean(integrations.agents) && lendingEnabled(), syncedFolders(DATA_DIR), sharedComputers.known(CLOUD_HOME_LENDER), CLOUD_PERSONAL) + firstHourHooks.prompt(bot.id, threadId) : "" }, phoneLinkPart(),
         { id: "composio", label: "Connected apps", text: integrations.composio ? composioSystemPrompt(liveBot?.connectorTools ?? bot.connectorTools) + describeConnectorScopes((liveBot ?? bot).connectorScopes) : "" },
         { id: "mcp", label: "MCP servers", text: customMcpPrompt(Object.keys(integrations.custom ?? {}), mcpServersHost.off(bot)) }, { id: "to-connect", label: "Connections to make", text: cloudConnections.prompt(liveBot ?? bot, lentMcp.lines(liveBot ?? bot, { botId: bot.id, threadId, generation: dispatchClaimId })) + teamConnections.prompt(threadId, dispatchClaimId, integrations) },
@@ -9632,6 +9646,18 @@ async function runClaimedGroupMemberTurn(
   let roomOutcome: GroupMemberTurnOutcome | undefined;
   let roomReply = "";
   let roomFailure: string | undefined;
+  let roomSeatLimitNote = "";
+  /** The channel's conversation is not held up by a full computer: this speaker answers without a desktop, once. */
+  const skipRoomSeatLimit = (limit: LocalVmSeatLimit) => {
+    roomSeatLimitNote = localVmSeatLimitNote(limit);
+    const holders = localVmSeatHolders(limit.occupants);
+    store.appendMessage(threadId, {
+      role: "bot",
+      kind: "text",
+      from: { botId: bot.id, name: bot.name, color: bot.color },
+      ...noticeLine(holders ? "chat.notice.vmSeatsTaken" : "chat.notice.vmSeatsTakenUnnamed", { bot: bot.name, max: limit.max, ...(holders ? { holders } : {}) }),
+    });
+  };
   const reportDispatchError = (message: string) => { roomFailure = message; onDispatchError?.(message); };
   try {
   assertWithinBudget(cfg, DATA_DIR); if (!operation?.continuesRun) usageCapGate.assertTurn(bot.id, personWaitingInRoom(operation, routineTriggerOf(threadId)), threadLanguage(threadId));
@@ -9934,43 +9960,57 @@ async function runClaimedGroupMemberTurn(
         throw placeUnavailable("vm", { state: "vm-cannot", params: { bot: readyBot.name, model: cloudEngine(instance, turnSelection.model).name }, source: "room" }, Boolean(CLOUD_HOME));
       }
       const target = { ...localVmTargetForThread(readyBot.id, threadId) };
-      await waitForLocalVmUpdate(target, threadId, roomSetupIsCurrent, { botId: readyBot.id, name: readyBot.name, color: readyBot.color });
-      await bindTurnComputer(resourceOwner, `computer:vm:${target.key}`, true);
-      if (localVmImageBusy || localVmModeChangeBusy || localVmLifecycleBusy.has(target.key)) {
-        throw new Error("this Local VM is being started, stopped, or replaced");
+      const seatRefusal = await localVmSeatRefusal(target);
+      // A full computer is the person's to fix, and never a reason to fail the channel's conversation.
+      if (seatRefusal) skipRoomSeatLimit(seatRefusal);
+      else {
+        await waitForLocalVmUpdate(target, threadId, roomSetupIsCurrent, { botId: readyBot.id, name: readyBot.name, color: readyBot.color });
+        await bindTurnComputer(resourceOwner, `computer:vm:${target.key}`, true);
+        if (localVmImageBusy || localVmModeChangeBusy || localVmLifecycleBusy.has(target.key)) {
+          throw new Error("this Local VM is being started, stopped, or replaced");
+        }
+        if (!localVmLeaseFor(target).claim(threadId, readyBot.id, localVmOwnerBusy)) {
+          throw new Error("this Local VM is already being used by another turn");
+        }
+        if (localVmMode(cfg) === "pool") localVmSeatPool.touch(threadId);
+        roomVmTarget = target;
+        localVmThreadTargets.set(threadId, target);
+        localVmActiveThreads.set(target.key, threadId);
+        localVmIdleFor(target).touch();
+        const setupIsCurrent = () => !isCancelled?.() &&
+          groupSpeakers.get(threadId) === roomSpeaker &&
+          activeInternalGenerationByThread.get(threadId) === internalGeneration &&
+          store.group(readyGroup.id)?.memberIds.includes(readyBot.id) === true &&
+          store.bot(readyBot.id)?.busy === true;
+        const vm = await readyLocalVmForTurn(readyBot.id, target, setupIsCurrent);
+        if (!setupIsCurrent()) {
+          return false;
+        }
+        if (!vm.ready || !vm.runtime) {
+          if (vm.seatLimit) throw new LocalVmSeatLimitError(vm.seatLimit.max, vm.seatLimit.occupants);
+          throw new Error(vm.problem ?? "the Local VM is not ready");
+        }
+        const owner = localVmLeaseFor(target).current(localVmOwnerBusy);
+        if (owner?.threadId !== threadId || owner.botId !== readyBot.id) {
+          throw new Error("the Local VM lease expired while preparing the turn");
+        }
+        integrations.localComputer = containerComputerMcp(
+          vm.runtime,
+          controlIntegration(readyBot.id, threadId, internalGeneration, { localVmTarget: target }),
+          target,
+        );
       }
-      if (!localVmLeaseFor(target).claim(threadId, readyBot.id, localVmOwnerBusy)) {
-        throw new Error("this Local VM is already being used by another turn");
-      }
-      if (localVmMode(cfg) === "pool") localVmSeatPool.touch(threadId);
-      roomVmTarget = target;
-      localVmThreadTargets.set(threadId, target);
-      localVmActiveThreads.set(target.key, threadId);
-      localVmIdleFor(target).touch();
-      const setupIsCurrent = () => !isCancelled?.() &&
-        groupSpeakers.get(threadId) === roomSpeaker &&
-        activeInternalGenerationByThread.get(threadId) === internalGeneration &&
-        store.group(readyGroup.id)?.memberIds.includes(readyBot.id) === true &&
-        store.bot(readyBot.id)?.busy === true;
-      const vm = await readyLocalVmForTurn(readyBot.id, target, setupIsCurrent);
-      if (!setupIsCurrent()) {
-        return false;
-      }
-      if (!vm.ready || !vm.runtime) throw new Error(vm.problem ?? "the Local VM is not ready");
-      const owner = localVmLeaseFor(target).current(localVmOwnerBusy);
-      if (owner?.threadId !== threadId || owner.botId !== readyBot.id) {
-        throw new Error("the Local VM lease expired while preparing the turn");
-      }
-      integrations.localComputer = containerComputerMcp(
-        vm.runtime,
-        controlIntegration(readyBot.id, threadId, internalGeneration, { localVmTarget: target }),
-        target,
-      );
     }
   } catch (error) {
-    const place = roomPlan.computer;
-    if (place !== "cloud" && place !== "vm" && place !== "local") throw error;
-    throw await asPlaceFailure(error, place, "room", readyBot, turnProvider(readyBot) === "vps" ? "vps" : "box");
+    if (error instanceof LocalVmSeatLimitError) {
+      // A seat taken between the check and the start is the same news, not a failed conversation.
+      releaseRoomVmLease();
+      skipRoomSeatLimit(error);
+    } else {
+      const place = roomPlan.computer;
+      if (place !== "cloud" && place !== "vm" && place !== "local") throw error;
+      throw await asPlaceFailure(error, place, "room", readyBot, turnProvider(readyBot) === "vps" ? "vps" : "box");
+    }
   }
 
   const roomMembers = readyGroup.memberIds
@@ -10064,7 +10104,7 @@ async function runClaimedGroupMemberTurn(
     { id: "mcp", label: "MCP servers", text: customMcpPrompt(Object.keys(integrations.custom ?? {}), mcpServersHost.off(bot)) + teamConnections.prompt(threadId, internalGeneration, integrations) },
     { id: "computer", label: "Computer", text: computerPrompt(roomComputerPromptKind) },
     { id: "team-computer", label: "Team computer", text: teamComputerPrompt(roomTeamComputer) },
-    { id: "plan", label: "Surface", text: surfacePrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { note: roomPlan.note, cloudHome: Boolean(CLOUD_HOME), ownComputer: CLOUD_HOME && integrations.agents && lendingEnabled() ? sharedComputers.known(CLOUD_HOME_LENDER) : undefined }) },
+    { id: "plan", label: "Surface", text: surfacePrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { note: roomPlan.note + roomSeatLimitNote, cloudHome: Boolean(CLOUD_HOME), ownComputer: CLOUD_HOME && integrations.agents && lendingEnabled() ? sharedComputers.known(CLOUD_HOME_LENDER) : undefined }) },
     { id: "cloud-home", label: "My Cloud", text: CLOUD_HOME ? cloudHomePrompt(Boolean(integrations.agents) && lendingEnabled(), syncedFolders(DATA_DIR), sharedComputers.known(CLOUD_HOME_LENDER), CLOUD_PERSONAL) : "" }, phoneLinkPart(),
     { id: "browser", label: "Browser", text: integrations.browser ? browserPromptFor(bot, Boolean(integrations.agents)) : "" },
     { id: "data", label: "Data", text: integrations.data ? dataPrompt(readyBot.id, threadId, `${roomContext}\n${latestUser?.text ?? ""}`) : "" },
@@ -11552,7 +11592,22 @@ async function localVmPayload(target: LocalVmTarget, auth: RequestAuth) {
   };
 }
 
-async function readyLocalVmForTurn(botId: string, target: LocalVmTarget, isCurrent = () => true) {
+/** Whether this bot's own desktop can exist here at all. Capacity is a person's decision, so it is answered before
+ * anything is claimed or started, and a turn that meets it goes on without a desktop. A desktop the bot already has
+ * holds its own seat, so it is never refused. */
+async function localVmSeatRefusal(target: LocalVmTarget): Promise<LocalVmSeatLimit | null> {
+  if (localVmMode(cfg) !== "per-bot" || !target.key.startsWith("bot:")) return null;
+  const own = await containerComputerStatus(undefined, undefined, target).catch(() => null);
+  if (own && own.container !== "missing") return null;
+  const runtime = await containerRuntimeStatus().catch(() => null);
+  if (!runtime?.runtime || !runtime.daemonUp) return null;
+  const max = localVmMaxInstances(cfg);
+  if ((await existingPerBotLocalVmCount(runtime.runtime).catch(() => 0)) < max) return null;
+  const occupants = await perBotLocalVmOccupants(perBotLocalVmSeatProbe(runtime.runtime)).catch((): LocalVmOccupant[] => []);
+  return { max, occupants };
+}
+
+async function readyLocalVmForTurn(botId: string, target: LocalVmTarget, isCurrent = () => true): Promise<ContainerComputerStatus & { seatLimit?: LocalVmSeatLimit }> {
   localVmLifecycleBusy.add(target.key);
   // Fence before the first await, so two concurrent turns cannot both pass the per-bot limit between count and create.
   const pooled = target.key.startsWith("pool:");
@@ -11570,7 +11625,14 @@ async function readyLocalVmForTurn(botId: string, target: LocalVmTarget, isCurre
 
     if (action === "run" && target.key.startsWith("bot:")) {
       const count = await existingPerBotLocalVmCount(status.runtime);
-      if (!isCurrent() || count >= localVmMaxInstances(cfg)) return status;
+      const max = localVmMaxInstances(cfg);
+      if (!isCurrent()) return status;
+      if (count >= max) {
+        // Not a broken desktop: this bot may have none because the computer is full. Say so, rather than a bare
+        // "create the desktop" the turn would read as a setup fault.
+        const occupants = await perBotLocalVmOccupants(perBotLocalVmSeatProbe(status.runtime)).catch((): LocalVmOccupant[] => []);
+        return { ...status, seatLimit: { max, occupants } };
+      }
     }
 
     broadcast({ kind: "computer", botId, state: "provisioning" });

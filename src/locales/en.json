@@ -10264,6 +10264,10 @@
   "chat.notice.computerToolsDidNotStart": "The tools for this computer did not start this time ({why}). Send your message again in a moment.",
   "chat.notice.computerToolsStillNotStarting": "The tools for this computer are still not starting.",
   "chat.notice.computerNotReadyMacPermission": "OpenMausBot can't use this computer yet — {reason}. Relaunch OpenMausBot after granting the missing macOS permission.",
+  "chat.notice.vmSeatsTaken":
+    "All {max} private desktops are taken ({holders}), so {bot} has no desktop this time — the rest of this chat works as usual. To use a desktop, delete another bot's private desktop in that bot's Screen panel (its folder and website sign-ins are kept), or raise Maximum per-bot desktops under Settings → Desktops & browser → Private desktops. Then send your message again.",
+  "chat.notice.vmSeatsTakenUnnamed":
+    "All {max} private desktops are taken, so {bot} has no desktop this time — the rest of this chat works as usual. To use a desktop, delete another bot's private desktop in that bot's Screen panel (its folder and website sign-ins are kept), or raise Maximum per-bot desktops under Settings → Desktops & browser → Private desktops. Then send your message again.",
   "chat.notice.computerSystemUnsupported": "bots can't use this computer on this system — choose another place for this bot to work",
   "chat.notice.computerAiUnsupported": "this bot's AI can't use this computer — pick another AI for this bot, or choose another place for it to work",
   "serverError.engine.signedOut": "{name} is signed out.",

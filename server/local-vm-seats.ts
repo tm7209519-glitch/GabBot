@@ -69,6 +69,35 @@ export async function perBotLocalVmOccupants(probe: LocalVmSeatProbe): Promise<L
   return rows.filter((row): row is LocalVmOccupant => row !== null);
 }
 
+/** This computer already holds every per-bot desktop it allows, so the bot asking has none to start. */
+export interface LocalVmSeatLimit {
+  max: number;
+  occupants: LocalVmOccupant[];
+}
+
+/** Whose desktops hold the seats, in the person's own names. */
+export function localVmSeatHolders(occupants: readonly LocalVmOccupant[]): string {
+  return occupants.map((occupant) => occupant.name).join(", ");
+}
+
+/** A turn asked for its bot's own desktop and there was no seat for it. Capacity is not a broken desktop: the chat goes
+ * on without one, and the person reads the same news in their transcript, so this only says what is left to say. */
+export class LocalVmSeatLimitError extends Error implements LocalVmSeatLimit {
+  readonly max: number;
+  readonly occupants: LocalVmOccupant[];
+  constructor(max: number, occupants: LocalVmOccupant[]) {
+    super(`All ${max} private desktops are taken${occupants.length ? ` (${localVmSeatHolders(occupants)})` : ""}`);
+    this.name = "LocalVmSeatLimitError";
+    this.max = max;
+    this.occupants = occupants;
+  }
+}
+
+export function localVmSeatLimitNote(limit: LocalVmSeatLimit): string {
+  const holders = localVmSeatHolders(limit.occupants);
+  return ` This bot's private desktop could not be started for this turn: this computer already has all ${limit.max} private desktops it allows${holders ? `, held by ${holders}` : ""}, so no computer is mounted. Chat, writing, research and every other task that needs no screen go ahead as usual, and the person has been told in this conversation — do not repeat the details. If the request needs the desktop, say in one short line that it is unavailable this turn and why, then end your turn: never claim to have used a screen, and never do the work on another computer instead.`;
+}
+
 /**
  * Gives seats back before refusing anyone: only desktops nobody is using, stopped longer than the reclaim
  * window, and never the one being created now. `keepBotId` is that requester.

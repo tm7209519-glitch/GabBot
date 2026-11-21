@@ -9239,6 +9239,8 @@
   "chat.notice.computerPermissionsThenRestart": "OpenMausBot 還無法使用這台電腦：請確認 OpenMausBot 已取得它要求的權限，然後重新啟動",
   "chat.notice.computerNotReadyDetail": "OpenMausBot 還無法使用這台電腦：{reason}",
   "chat.notice.computerNotReadyMacPermission": "OpenMausBot 還無法使用這台電腦：{reason}。授予缺少的 macOS 權限後，請重新開啟 OpenMausBot。",
+  "chat.notice.vmSeatsTaken": "這台電腦的 {max} 台私人桌面都被佔用了（{holders}），所以 {bot} 這次沒有桌面可用——聊天和其他事情照常進行。要用桌面的話：在該機器人的「畫面」面板裡刪掉一台私人桌面（它的資料夾和網站登入會保留），或者到「設定 → 桌面和瀏覽器 → 私人桌面」把「各機器人桌面數上限」調大，然後重新送一次。",
+  "chat.notice.vmSeatsTakenUnnamed": "這台電腦的 {max} 台私人桌面都被佔用了，所以 {bot} 這次沒有桌面可用——聊天和其他事情照常進行。要用桌面的話：在其他機器人的「畫面」面板裡刪掉一台私人桌面（它的資料夾和網站登入會保留），或者到「設定 → 桌面和瀏覽器 → 私人桌面」把「各機器人桌面數上限」調大，然後重新送一次。",
   "chat.notice.computerSystemUnsupported": "在這個系統上，機器人無法使用這台電腦：請為這個機器人選擇其他工作地點",
   "chat.notice.computerAiUnsupported": "這個機器人的 AI 無法使用這台電腦：請為它選擇另一個 AI，或選擇其他工作地點",
   "serverError.engine.signedOut": "{name} 已登出。",

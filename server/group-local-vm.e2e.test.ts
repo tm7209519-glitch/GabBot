@@ -1255,3 +1255,86 @@ describe("Group Local VM ownership on the real isolated server", () => {
     vmState();
   });
 });
+
+describe("Per-bot desktop seats on the real isolated server", () => {
+  const transcript = (threadId: string) => api("GET", `/api/threads/${threadId}/messages?limit=30`);
+  const rows = async (threadId: string): Promise<any[]> => (await transcript(threadId)).messages;
+
+  it("answers the chat with one clear notice when every private desktop is taken", async () => {
+    vmState({ containers: [] }); rmSync(dumpFile, { force: true }); rmSync(finishFile, { force: true });
+    await api("PATCH", "/api/config", { localVm: { mode: "per-bot", maxInstances: 2 } });
+    const made: any[] = [];
+    try {
+      for (const name of ["First desk", "Second desk", "Third desk"]) {
+        const { bot } = await api("POST", "/api/bots", { name });
+        await api("PATCH", `/api/bots/${bot.id}`, { computer: "vm", browser: false });
+        made.push(bot);
+      }
+      for (const bot of made.slice(0, 2)) await api("POST", `/api/bots/${bot.id}/local-computer/run`, {});
+      expect(JSON.parse(readFileSync(stateFile, "utf8")).containers).toHaveLength(2);
+
+      const third = made[2]!;
+      await api("POST", `/api/bots/${third.id}/messages`, { text: "Just say hello." });
+      const said = await until(() => rows(third.threadId), (all) => all.some((m) => m.textCode === "chat.notice.vmSeatsTaken"));
+      const notice = said.find((m) => m.textCode === "chat.notice.vmSeatsTaken");
+      expect(notice.text).toContain("All 2 private desktops are taken");
+      expect(notice.text).toContain("First desk");
+      expect(notice.text).toContain("Second desk");
+      // The chat is not failed over a full computer, and no desktop was created behind the limit.
+      expect(said.filter((m) => String(m.tool?.name ?? "").startsWith("error:"))).toEqual([]);
+      expect(JSON.parse(readFileSync(stateFile, "utf8")).containers).toHaveLength(2);
+      // The bot itself is told it has no screen this turn, and that no other computer may stand in.
+      const systemPrompt = String((await dump() as { systemPrompt?: string }).systemPrompt);
+      expect(systemPrompt).toContain("already has all 2 private desktops it allows");
+      expect(systemPrompt).toContain("never do the work on another computer instead");
+
+      writeFileSync(finishFile, "finish");
+      const answered = await until(() => rows(third.threadId), (all) => all.some((m) => m.role === "bot" && m.kind === "text" && String(m.text ?? "").startsWith("reply to: ")));
+      expect(answered.filter((m) => String(m.tool?.name ?? "").startsWith("error:"))).toEqual([]);
+    } finally {
+      writeFileSync(finishFile, "finish");
+      for (const bot of made) await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
+      for (const bot of made) await idle(bot.id).catch(() => undefined);
+      for (const bot of made) await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+      vmState({ noContainers: true });
+      await api("PATCH", "/api/config", { localVm: { mode: "shared", maxInstances: 2 } }).catch(() => undefined);
+      vmState();
+    }
+  });
+
+  it("keeps a channel's speaker answering when every private desktop is taken", async () => {
+    vmState({ containers: [] }); rmSync(dumpFile, { force: true }); rmSync(finishFile, { force: true });
+    await api("PATCH", "/api/config", { localVm: { mode: "per-bot", maxInstances: 2 } });
+    const made: any[] = [];
+    let groupId = "";
+    try {
+      for (const name of ["Seat A", "Seat B", "Channel speaker"]) {
+        const { bot } = await api("POST", "/api/bots", { name });
+        await api("PATCH", `/api/bots/${bot.id}`, { computer: "vm", browser: false });
+        made.push(bot);
+      }
+      for (const bot of made.slice(0, 2)) await api("POST", `/api/bots/${bot.id}/local-computer/run`, {});
+      const speaker = made[2]!;
+      const { group } = await api("POST", "/api/groups", { name: "Seated channel", memberIds: [speaker.id],
+        setup: { bulletin: "", defaultResponder: { kind: "member", botId: speaker.id } } });
+      groupId = group.id;
+      await api("POST", `/api/groups/${group.id}/messages`, { text: "Reply once." });
+      const said = await until(() => rows(group.threadId), (all) => all.some((m) => m.textCode === "chat.notice.vmSeatsTaken"));
+      expect(said.find((m) => m.textCode === "chat.notice.vmSeatsTaken").text).toContain("All 2 private desktops are taken");
+      expect(said.filter((m) => String(m.tool?.name ?? "").startsWith("error:"))).toEqual([]);
+      writeFileSync(finishFile, "finish");
+      const answered = await until(() => rows(group.threadId), (all) => all.some((m) => m.role === "bot" && m.kind === "text" && String(m.text ?? "").startsWith("reply to: ")));
+      expect(answered.filter((m) => String(m.tool?.name ?? "").startsWith("error:"))).toEqual([]);
+      expect(JSON.parse(readFileSync(stateFile, "utf8")).containers).toHaveLength(2);
+    } finally {
+      writeFileSync(finishFile, "finish");
+      if (groupId) await api("POST", `/api/groups/${groupId}/interrupt`, {}).catch(() => undefined);
+      for (const bot of made) await idle(bot.id).catch(() => undefined);
+      if (groupId) await api("DELETE", `/api/groups/${groupId}`).catch(() => undefined);
+      for (const bot of made) await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+      vmState({ noContainers: true });
+      await api("PATCH", "/api/config", { localVm: { mode: "shared", maxInstances: 2 } }).catch(() => undefined);
+      vmState();
+    }
+  });
+});

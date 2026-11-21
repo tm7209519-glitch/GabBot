@@ -111,3 +111,14 @@ configured seats. `maxInstances` limits the selected mode, not the total
 containers retained across mode changes. Both scenarios use the isolated
 container boundary above and require the actual fake-engine MCP descriptors
 to match the assigned seats; no real desktop or model is contacted.
+
+The seat-limit regressions show what a full computer does to a conversation.
+With `maxInstances: 2` and both per-bot desktops taken, a third bot whose place
+is its own private desktop still answers, both in its direct chat and as a
+channel speaker. One row in that conversation says that every private desktop
+is taken, whose they are, and the two ways out: deleting one in its Screen
+panel, which keeps its folder and sign-ins, or raising the per-bot maximum in
+Settings. The turn's own instructions say no computer is mounted this turn and
+that no other computer may stand in, and the container inventory is unchanged:
+the cap still refuses the desktop, and it no longer refuses the chat. A seat
+taken between that check and the start reads the same way.

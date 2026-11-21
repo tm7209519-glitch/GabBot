@@ -7624,6 +7624,8 @@
   "chat.notice.computerPermissionsThenRestart": "OpenMausBot 还无法使用这台电脑——请确认它已获得所请求的权限，然后重启它",
   "chat.notice.computerNotReadyDetail": "OpenMausBot 还无法使用这台电脑——{reason}",
   "chat.notice.computerNotReadyMacPermission": "OpenMausBot 还无法使用这台电脑——{reason}。授予缺少的 macOS 权限后请重新启动 OpenMausBot。",
+  "chat.notice.vmSeatsTaken": "这台电脑的 {max} 台私有桌面都被占用了（{holders}），所以 {bot} 这次没有桌面可用——聊天和别的照常进行。要用桌面的话：在那个机器人的「屏幕」面板里删掉一台私有桌面（它的文件夹和网站登录会保留），或者到「设置 → 桌面和浏览器 → 私有桌面」把「按机器人桌面的上限」调大，然后重新发一次。",
+  "chat.notice.vmSeatsTakenUnnamed": "这台电脑的 {max} 台私有桌面都被占用了，所以 {bot} 这次没有桌面可用——聊天和别的照常进行。要用桌面的话：在别的机器人的「屏幕」面板里删掉一台私有桌面（它的文件夹和网站登录会保留），或者到「设置 → 桌面和浏览器 → 私有桌面」把「按机器人桌面的上限」调大，然后重新发一次。",
   "chat.notice.computerSystemUnsupported": "在这个系统上机器人无法使用这台电脑——请为这个机器人另选一个工作位置",
   "chat.notice.computerAiUnsupported": "这个机器人的 AI 无法使用这台电脑——请为这个机器人另选一个 AI，或为它另选一个工作位置",
   "serverError.engine.signedOut": "{name} 已退出登录。",
