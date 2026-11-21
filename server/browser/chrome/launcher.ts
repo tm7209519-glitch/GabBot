@@ -14,7 +14,7 @@ import { needsNoSandbox, type ChromeIdentity } from "./identity.ts";
 import { installChromeForTesting, type ChromeForTestingPin, type DownloadProgress } from "./install.ts";
 import { chromeHost, installedGoogleChrome, resolveChromePlan, type ChromeEngine, type ChromeHost, type ChromePlan, type FoundChrome } from "./resolve.ts";
 import { IdentitySidecars } from "./sidecar.ts";
-import { browserLanguage, browserTimeZone, languageList, launcherPath, primaryScreen, writeLauncher, type LauncherBox, type LauncherSettings, type Screen } from "./wrapper.ts";
+import { browserLanguage, browserTimeZone, languageList, launcherFlags, launcherPath, primaryScreen, writeLauncher, type LauncherBox, type LauncherSettings, type Screen } from "./wrapper.ts";
 
 type Ready = { kind: "ready"; chrome: FoundChrome; identity: ChromeIdentity; product: string; fingerprint: string; launcher?: LauncherSettings };
 type State =
@@ -141,6 +141,22 @@ export class ChromeLauncher implements BrowserLaunch {
     void this.prepare();
     this.followTimeZone();
     this.followLanguage();
+    // Windows starts a batch launcher through cmd.exe, and that console shows up on the person's screen every time
+    // Chrome starts. The engine takes the user agent and the flags itself there, so Chrome is named directly.
+    if (this.options.platform === "win32") {
+      const ready = this.state.kind === "ready" ? this.state : null;
+      if (ready?.launcher) {
+        const { userAgent, ...rest } = ready.launcher;
+        const flags = launcherFlags({ ...rest, userAgent, chrome: ready.chrome.path }, "win32")
+          .filter((flag) => !flag.startsWith("--user-agent="));
+        return {
+          AGENT_BROWSER_EXECUTABLE_PATH: ready.chrome.path,
+          AGENT_BROWSER_USER_AGENT: userAgent,
+          AGENT_BROWSER_ARGS: flags.join("\n"),
+          AGENT_BROWSER_HIDE_SCROLLBARS: "0",
+        };
+      }
+    }
     return { AGENT_BROWSER_EXECUTABLE_PATH: this.path, AGENT_BROWSER_HIDE_SCROLLBARS: "0" };
   }
 

@@ -348,3 +348,35 @@ describe("the Chrome launcher", () => {
     expect(attached.forget).toHaveBeenCalledWith("bot-1");
   });
 });
+
+/** A Windows machine whose registry knows no Chrome, with one at the usual Program Files path. */
+function windows() {
+  const root = mkdtempSync(join(tmpdir(), "omb-launcher-win-"));
+  folders.push(root);
+  const chrome = join(root, "Google", "Chrome", "Application", "chrome.exe");
+  mkdirSync(dirname(chrome), { recursive: true });
+  writeFileSync(chrome, "MZ");
+  const dataDir = join(root, "data");
+  const env = { ProgramFiles: root, USERPROFILE: root };
+  const host = {
+    platform: "win32" as const, arch: "x64", env, dataDir, home: root,
+    exists: (path: string) => path === chrome, list: () => [], registryValue: () => null,
+    registryKeyExists: () => false, appForBundleId: () => null,
+  };
+  return { root, chrome, dataDir, env, host };
+}
+
+it("names Chrome directly on Windows, so no console opens for a batch launcher", async () => {
+  const machine = windows();
+  const chrome = new ChromeLauncher({
+    dataDir: machine.dataDir, env: machine.env, platform: "win32", arch: "x64", host: machine.host as never,
+    engine: () => ({ managed: true }), calibrate: async () => identity("155"), screen: async () => ({ width: 1440, height: 900 }),
+    sidecars: sidecars(), log: () => {}, install: async () => { throw new Error("offline"); },
+  });
+  await chrome.prepare();
+  const env = chrome.env();
+  expect(env.AGENT_BROWSER_EXECUTABLE_PATH).toBe(machine.chrome);
+  expect(env.AGENT_BROWSER_USER_AGENT).toContain("Chrome/155");
+  expect(env.AGENT_BROWSER_ARGS).toContain("--screen-info={1440x900}");
+  expect(JSON.stringify(env)).not.toContain("chrome-launcher.cmd");
+});
