@@ -20,8 +20,8 @@ export function computerForBot(computers: readonly MapComputer[], botId: string)
     ?? computers.find((computer) => computer.kind === "team" && computer.botIds.includes(botId));
 }
 
-/** Which surface a bot's one map card shows when it has several: what it is doing beats where it sits. */
-const SURFACE_RANK: Record<string, number> = { browser: 0, phone: 1, conversation: 2, computer: 3 };
+/** The order a bot's cards line up in, left to right: what it says, then its screen, its phone and its browser. */
+const SURFACE_RANK: Record<string, number> = { conversation: 0, computer: 1, phone: 2, browser: 3 };
 
 export function teamComputersFor(sectionKey: string, botIds: readonly string[], computers: readonly MapComputer[]): TeamComputers {
   const ids = new Set(botIds);

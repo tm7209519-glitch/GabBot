@@ -124,3 +124,14 @@ it("draws a bot's further surfaces beside its first, clear of the next row", () 
   boxes.forEach((box, index) => boxes.slice(index + 1).forEach((other) => expect(overlaps(box, other)).toBe(false)));
   expect(geometry.width).toBeGreaterThan(geometry.monitors.at(-1)!.x + MONITOR_WIDTH);
 });
+
+it("lines a bot's cards up as conversation, screen, phone, browser", () => {
+  const computers = [
+    { id: "browser:b", kind: "bot" as const, surface: "browser" as const, name: "b", botIds: ["b"], state: "working" as const },
+    { id: "phone:b", kind: "bot" as const, surface: "phone" as const, name: "b", botIds: ["b"], state: "working" as const },
+    { id: "vm:b", kind: "bot" as const, name: "b", botIds: ["b"], state: "working" as const },
+    { id: "talk:b", kind: "bot" as const, surface: "conversation" as const, name: "b", botIds: ["b"], state: "working" as const, mirror: { at: 1, text: "x" } },
+  ];
+  const drawn = teamComputersFor("Sales", ["b"], computers);
+  expect([drawn.own.get("b"), ...(drawn.more?.get("b") ?? [])]).toEqual(["talk:b", "vm:b", "phone:b", "browser:b"]);
+});
