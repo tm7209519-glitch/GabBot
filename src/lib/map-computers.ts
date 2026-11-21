@@ -26,19 +26,29 @@ const SURFACE_RANK: Record<string, number> = { browser: 0, phone: 1, conversatio
 export function teamComputersFor(sectionKey: string, botIds: readonly string[], computers: readonly MapComputer[]): TeamComputers {
   const ids = new Set(botIds);
   const team = computers.find((computer) => computer.kind === "team" && computer.section === sectionKey);
-  // One card per bot: the layout gives each bot a single slot beside its row.
-  const own = new Map<string, string>();
+  const byId = new Map(computers.map((computer) => [computer.id, computer] as const));
+  // Every surface a bot holds, best first: its card column shows them side by side.
+  const surfaces = new Map<string, string[]>();
   for (const computer of computers) {
     if (computer.kind !== "bot") continue;
     for (const botId of computer.botIds) {
       if (!ids.has(botId)) continue;
-      const current = own.get(botId);
-      const currentRank = current === undefined ? Infinity : SURFACE_RANK[computers.find((entry) => entry.id === current)?.surface ?? "computer"] ?? 3;
-      if (current === undefined || (SURFACE_RANK[computer.surface ?? "computer"] ?? 3) < currentRank) own.set(botId, computer.id);
+      const held = surfaces.get(botId) ?? [];
+      held.push(computer.id);
+      surfaces.set(botId, held);
     }
+  }
+  const rank = (id: string) => SURFACE_RANK[byId.get(id)?.surface ?? "computer"] ?? 3;
+  const own = new Map<string, string>();
+  const more = new Map<string, string[]>();
+  for (const [botId, held] of surfaces) {
+    const ordered = [...held].sort((left, right) => rank(left) - rank(right));
+    own.set(botId, ordered[0]!);
+    if (ordered.length > 1) more.set(botId, ordered.slice(1));
   }
   return {
     own,
+    ...(more.size ? { more } : {}),
     ...(team ? { team: { id: team.id, botIds: team.botIds.filter((id) => ids.has(id)) } } : {}),
   };
 }

@@ -107,3 +107,20 @@ describe("map computers in the renderer", () => {
     expect(localFrameTime(11_000, 10_000, 50_000)).toBe(50_000);
   });
 });
+
+it("draws a bot's further surfaces beside its first, clear of the next row", () => {
+  const geometry = teamGeometry({ chiefs: [], members: bots("m", 2) }, {
+    own: new Map([["m0", "browser:m0"]]),
+    more: new Map([["m0", ["talk:m0", "phone:m0"]]]),
+  })!;
+  const m0 = geometry.monitors.filter((monitor) => ["browser:m0", "talk:m0", "phone:m0"].includes(monitor.id));
+  expect(m0).toHaveLength(3);
+  expect(new Set(m0.map((monitor) => monitor.y)).size).toBe(1);
+  expect(m0.map((monitor) => monitor.x)).toEqual(m0.map((monitor) => monitor.x).sort((left, right) => left - right));
+  const boxes = [
+    ...geometry.cards.map((card) => ({ ...card, width: CARD_WIDTH, height: CARD_HEIGHT })),
+    ...geometry.monitors.map((monitor) => ({ ...monitor, width: MONITOR_WIDTH, height: MONITOR_HEIGHT })),
+  ];
+  boxes.forEach((box, index) => boxes.slice(index + 1).forEach((other) => expect(overlaps(box, other)).toBe(false)));
+  expect(geometry.width).toBeGreaterThan(geometry.monitors.at(-1)!.x + MONITOR_WIDTH);
+});

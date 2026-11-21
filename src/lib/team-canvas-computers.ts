@@ -8,6 +8,8 @@ export const TREE_INDENT = 28;
 /** What one team draws: the computers its own bots use, and the team's shared computer with the bots on Auto. */
 export interface TeamComputers {
   own: ReadonlyMap<string, string>;
+  /** A bot's further surfaces (browser, phone, conversation), drawn to the right of its first one. */
+  more?: ReadonlyMap<string, readonly string[]>;
   team?: { id: string; botIds: readonly string[] };
 }
 
@@ -43,15 +45,26 @@ export function teamGeometry(section: { chiefs: ReadonlyArray<{ id: string }>; m
   }));
   const monitors: TeamGeometry["monitors"] = [];
   const links: TeamGeometry["links"] = [];
+  let deepest = 1;
   bots.forEach((bot, index) => {
-    const id = computers.own.get(bot.id);
-    if (!id) return;
-    monitors.push({ id, x: monitorX, y: rowTop(index) + (rowHeight - MONITOR_HEIGHT) / 2 });
-    links.push({ botId: bot.id, computerId: id, points: [{ x: cards[index].x + CARD_WIDTH, y: rowCenter(index) }, { x: monitorX, y: rowCenter(index) }] });
+    const first = computers.own.get(bot.id);
+    if (!first) return;
+    const ids = [first, ...(computers.more?.get(bot.id) ?? [])];
+    deepest = Math.max(deepest, ids.length);
+    const y = rowTop(index) + (rowHeight - MONITOR_HEIGHT) / 2;
+    ids.forEach((id, surfaceIndex) => {
+      const x = monitorX + surfaceIndex * (MONITOR_WIDTH + GAP);
+      monitors.push({ id, x, y });
+      // The first reaches back to its card; each further one is joined to the one before it.
+      const points = surfaceIndex === 0
+        ? [{ x: cards[index].x + CARD_WIDTH, y: rowCenter(index) }, { x, y: rowCenter(index) }]
+        : [{ x: x - GAP, y: rowCenter(index) }, { x, y: rowCenter(index) }];
+      links.push({ botId: bot.id, computerId: id, points });
+    });
   });
   const rowsBottom = rowTop(bots.length) - GAP;
   let bottom = Math.max(rowsBottom, HEADER_HEIGHT + CARD_HEIGHT);
-  let right = own.length ? monitorX + MONITOR_WIDTH : cardsRight;
+  let right = own.length ? monitorX + deepest * (MONITOR_WIDTH + GAP) - GAP : cardsRight;
   if (computers.team) {
     const users = bots.map((bot, index) => ({ bot, index })).filter(({ bot }) => computers.team!.botIds.includes(bot.id));
     const centers = (users.length ? users : bots.map((bot, index) => ({ bot, index }))).map(({ index }) => rowCenter(index));

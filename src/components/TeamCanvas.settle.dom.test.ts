@@ -159,3 +159,16 @@ it("draws the browser, phone and conversation cards beside a working bot", async
   expect(mirror?.textContent).toContain("hello");
   expect(mirror?.textContent).toContain("working");
 });
+
+it("keeps a bot's second surface as its own card instead of dropping it", async () => {
+  fixture.computers = [
+    { id: "browser:ana", kind: "bot", surface: "browser", name: "ana", botIds: ["ana"], state: "working" },
+    { id: "talk:ana", kind: "bot", surface: "conversation", name: "ana", botIds: ["ana"], state: "working", mirror: { at: 3, text: "› twice" } },
+  ];
+  fixture.set({ ...initialState, bots: team(true), sections: ["Sales", "Ops"] });
+  root.render(createElement(TeamMapPage));
+  for (let tick = 0; tick < 200 && container.querySelectorAll("[data-computer-node]").length < 2; tick++) await new Promise((resolve) => setTimeout(resolve, 1));
+  const nodes = [...container.querySelectorAll("[data-computer-node]")].map((node) => node.getAttribute("data-computer-node"));
+  expect(nodes).toEqual(expect.arrayContaining(["browser:ana", "talk:ana"]));
+  expect(container.querySelector("[data-conversation-mirror]")?.textContent).toContain("twice");
+});
