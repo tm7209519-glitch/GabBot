@@ -12348,9 +12348,13 @@ ROUTES.push(createComputerRoutes({
       const target = await botBrowserTarget(bot, bot.threadId).catch(() => null);
       const browsing = [...used].some((name) => name.includes("browser"));
       if (browsing || (target && browserRuntime.working(target.session))) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
-      const phoning = [...used].some((name) => name.startsWith("android_") || name.startsWith("phone_")
-        || ["read_screen", "tap_text", "tap", "swipe", "open_app", "press"].includes(name));
-      if (phoning && androidPhones.serialOf(bot.id)) rows.push({ botId: bot.id, key: `phone:${bot.id}`, surface: "phone" });
+      // Checking whether a phone exists is not operating it: only a tool that did something on it counts.
+      const operatingPhone = [...used].some((name) => (name.startsWith("android_") || name.startsWith("phone_"))
+        && !/_(?:status|list_apps)$/.test(name));
+      if (operatingPhone && androidPhones.serialOf(bot.id)) {
+        const phone = await androidPhones.state(bot.id).catch(() => null);
+        if (phone?.ready) rows.push({ botId: bot.id, key: `phone:${bot.id}`, surface: "phone" });
+      }
     }
     return rows;
   },
