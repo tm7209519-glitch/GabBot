@@ -457,6 +457,7 @@ import { browserEngineStatus } from "./browser-engine.ts";
 import { chromeLauncher } from "./browser/chrome/launcher.ts";
 import { botThreadLimitText, botThreadsHost, maxConcurrentBotThreads, maxConcurrentChildThreads } from "./bot-thread-limits.ts"; import { createBrowserSeats } from "./host/browser-seats.ts"; import { createBrowserHost } from "./host/browser.ts"; import { createCloudPlanTier } from "./host/cloud-plan-tier.ts";
 import { createScreenFrameSource, rememberTurnFrame, type ScreenCapture } from "./screen-frame-source.ts";
+import { operatingBrowser, operatingPhone, turnToolNames } from "./surface-tools.ts";
 import { screenFrameHash, screenSurfaceForTool, screenTouchingTool, settledFrameIsNews } from "./screen-frame-gate.ts";
 import { asSchedule, RoutineRequestService } from "./routine-requests.ts"; import { ownerSpokeOnly } from "./cloud-routine-level.ts"; import { routineRunCard, routineRunFallbackText } from "./routine-run-card.ts";
 import { activeRoutinesContext } from "./active-routines-context.ts";
@@ -12341,17 +12342,10 @@ ROUTES.push(createComputerRoutes({
         const status = await containerComputerStatus(undefined, undefined, perBotLocalVmTarget(bot.id)).catch(() => null);
         if (status?.container === "running") rows.push({ botId: bot.id, key: `vm:${bot.id}`, surface: "computer" });
       }
-      // A surface counts while this turn is using it: the tools it called say so, and a live browser adds its own.
-      const used = new Set(store.messagesFor(bot.threadId).slice(-24)
-        .map((message) => message.tool?.name ?? "")
-        .filter(Boolean));
-      const target = await botBrowserTarget(bot, bot.threadId).catch(() => null);
-      const browsing = [...used].some((name) => name.includes("browser"));
-      if (browsing || (target && browserRuntime.working(target.session))) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
-      // Checking whether a phone exists is not operating it: only a tool that did something on it counts.
-      const operatingPhone = [...used].some((name) => (name.startsWith("android_") || name.startsWith("phone_"))
-        && !/_(?:status|list_apps)$/.test(name));
-      if (operatingPhone && androidPhones.serialOf(bot.id)) {
+      // A surface counts while this turn is working on it, which the turn's own tool calls say.
+      const tools = turnToolNames(store.messagesFor(bot.threadId));
+      if (operatingBrowser(tools)) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
+      if (operatingPhone(tools) && androidPhones.serialOf(bot.id)) {
         const phone = await androidPhones.state(bot.id).catch(() => null);
         if (phone?.ready) rows.push({ botId: bot.id, key: `phone:${bot.id}`, surface: "phone" });
       }
