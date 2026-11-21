@@ -12346,7 +12346,7 @@ ROUTES.push(createComputerRoutes({
         .map((message) => message.tool?.name ?? "")
         .filter(Boolean));
       const target = await botBrowserTarget(bot, bot.threadId).catch(() => null);
-      const browsing = [...used].some((name) => name.startsWith("agent_browser") || name.includes("_browser_"));
+      const browsing = [...used].some((name) => name.includes("browser"));
       if (browsing || (target && browserRuntime.working(target.session))) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
       const phoning = [...used].some((name) => name.startsWith("android_") || name.startsWith("phone_")
         || ["read_screen", "tap_text", "tap", "swipe", "open_app", "press"].includes(name));
@@ -12362,10 +12362,11 @@ ROUTES.push(createComputerRoutes({
       const bot = store.bot(botId);
       const target = bot ? await botBrowserTarget(bot, bot.threadId).catch(() => null) : null;
       if (!target) throw new Error("this bot has no browser");
-      // Only what the bot's own turn already looked at: the map never commands the browser it is working in.
-      const frame = await browserRuntime.previewFrame<null>(target.session, async () => null, target.spec);
-      if (!frame || !("png" in frame) || !frame.png) throw new Error("the browser has no frame yet");
-      return { data: frame.png, mime: "format" in frame ? `image/${frame.format}` : "image/png" };
+      // What the turn already looked at when it has one, else a relayed capture: both stay inside the browser lane.
+      const frame = await browserRuntime.previewFrame<{ png: string; format?: "jpeg" }>(
+        target.session, () => relayFrame(target.spec, target.session), target.spec);
+      if (!frame?.png) throw new Error("the browser has no frame yet");
+      return { data: frame.png, mime: frame.format === "jpeg" ? "image/jpeg" : "image/png" };
     }
     if (kind === "phone") {
       const serial = androidPhones.serialOf(botId);
