@@ -77,13 +77,21 @@ describe("saved team positions", () => {
   });
 
   it("round-trips unusual team names as own keys without prototype pollution", () => {
-    const positions = parsePositions('{"__proto__":{"x":-10,"y":20},"constructor":{"x":30,"y":40},"":{"x":50,"y":60}}');
+    const positions = parsePositions('{"__proto__":{"x":-10,"y":20},"constructor":{"x":400,"y":20},"":{"x":800,"y":20}}');
     expect(Object.getPrototypeOf(positions)).toBe(Object.prototype);
     expect(Object.hasOwn(positions, "__proto__")).toBe(true);
     expect(positions["__proto__"]).toEqual({ x: -10, y: 20 });
     expect(parsePositions(JSON.stringify(positions))).toEqual(positions);
     expect(layoutTeams([section("__proto__"), section("constructor"), section("")], positions)
-      .map(({ x, y }) => ({ x, y }))).toEqual([{ x: -10, y: 20 }, { x: 30, y: 40 }, { x: 50, y: 60 }]);
+      .map(({ x, y }) => ({ x, y }))).toEqual([{ x: -10, y: 20 }, { x: 400, y: 20 }, { x: 800, y: 20 }]);
+  });
+
+  it("pushes a team aside rather than letting it sit on a neighbour that grew", () => {
+    const wide = { width: 900, height: 400 };
+    const tiles = layoutTeams([section("general"), section("sales")], { sales: { x: 300, y: 40 } },
+      { sizes: [wide, { width: 300, height: 300 }] });
+    expect(tiles[0]).toMatchObject({ x: 40 });
+    expect(tiles[1].x).toBeGreaterThanOrEqual(tiles[0].x + tiles[0].width);
   });
 });
 

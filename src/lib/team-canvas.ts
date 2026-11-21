@@ -10,6 +10,8 @@ export const GAP = 16;
 export const TEAM_PADDING = 20;
 export const HEADER_HEIGHT = 64;
 export const COMPUTER_DRAG_TYPE = "application/x-omb-computer";
+/** Air kept between two team tiles, whether laid out or pushed apart. */
+export const TEAM_GAP = 56;
 
 export function orderBots<T extends { id: string }>(bots: T[], order: string[] = []): T[] {
   const rank = new Map(order.map((id, index) => [id, index]));
@@ -57,12 +59,12 @@ export function layoutTeams(
   const columnX = [40];
   for (let column = 1; column < columns; column++) {
     const previous = Math.max(0, ...sizes.filter((_, index) => index % columns === column - 1).map((size) => size.width));
-    columnX.push(columnX[column - 1] + previous + 56);
+    columnX.push(columnX[column - 1] + previous + TEAM_GAP);
   }
   let y = 40;
-  return sections.map((section, index) => {
+  const tiles = sections.map((section, index) => {
     if (index > 0 && index % columns === 0) {
-      y += Math.max(...sizes.slice(index - columns, index).map((size) => size.height)) + 56;
+      y += Math.max(...sizes.slice(index - columns, index).map((size) => size.height)) + TEAM_GAP;
     }
     const saved = Object.hasOwn(positions, section.key) ? positions[section.key] : undefined;
     return {
@@ -72,6 +74,19 @@ export function layoutTeams(
       ...sizes[index],
     };
   });
+  // A team grows when its bots show screens, and a saved spot does not move with it: push it clear of what it now covers.
+  const placed: Tile[] = [];
+  for (const tile of tiles) {
+    let x = tile.x;
+    for (let attempt = 0; attempt < tiles.length + 1; attempt += 1) {
+      const hit = placed.find((other) => Math.abs(other.y - tile.y) < Math.min(other.height, tile.height)
+        && x < other.x + other.width + TEAM_GAP && x + tile.width + TEAM_GAP > other.x);
+      if (!hit) break;
+      x = hit.x + hit.width + TEAM_GAP;
+    }
+    placed.push({ ...tile, x });
+  }
+  return placed;
 }
 
 export function fitTeams(tiles: Tile[], width: number, height: number): View {
