@@ -12341,9 +12341,16 @@ ROUTES.push(createComputerRoutes({
         const status = await containerComputerStatus(undefined, undefined, perBotLocalVmTarget(bot.id)).catch(() => null);
         if (status?.container === "running") rows.push({ botId: bot.id, key: `vm:${bot.id}`, surface: "computer" });
       }
+      // A surface counts while this turn is using it: the tools it called say so, and a live browser adds its own.
+      const used = new Set(store.messagesFor(bot.threadId).slice(-24)
+        .map((message) => message.tool?.name ?? "")
+        .filter(Boolean));
       const target = await botBrowserTarget(bot, bot.threadId).catch(() => null);
-      if (target && browserRuntime.working(target.session)) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
-      if (androidPhones.serialOf(bot.id)) rows.push({ botId: bot.id, key: `phone:${bot.id}`, surface: "phone" });
+      const browsing = [...used].some((name) => name.startsWith("agent_browser") || name.includes("_browser_"));
+      if (browsing || (target && browserRuntime.working(target.session))) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
+      const phoning = [...used].some((name) => name.startsWith("android_") || name.startsWith("phone_")
+        || ["read_screen", "tap_text", "tap", "swipe", "open_app", "press"].includes(name));
+      if (phoning && androidPhones.serialOf(bot.id)) rows.push({ botId: bot.id, key: `phone:${bot.id}`, surface: "phone" });
     }
     return rows;
   },
