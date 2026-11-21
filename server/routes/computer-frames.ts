@@ -6,6 +6,7 @@ import { createComputerFrames, mapComputerState, type ComputerFrames, type Frame
 import type { AppConfig } from "../config.ts";
 import { latestTurnFrame } from "../screen-frame-source.ts";
 import { sectionKey, type BotRecord, type Store } from "../store.ts";
+import { containerComputerFrame, perBotLocalVmTarget } from "../container-computer.ts";
 import { teamComputerOwner, type TeamComputerRecord, type TeamComputers } from "../team-computers.ts";
 import type { RemoteComputerProvider } from "./config.ts";
 import { PASS, type RouteHandler } from "./table.ts";
@@ -24,6 +25,8 @@ export interface ComputerFramesRouteDeps {
   managedBoatOwners(): boat.ManagedBoatOwner[];
   botHasActiveTurn(botId: string): boolean;
   teamComputerInUse(computer: TeamComputerRecord): boolean;
+  /** The Local VMs running now, each with the frame key its desktop is captured under. */
+  localVmMachines(): Promise<{ botId: string; key: string }[]>;
 }
 
 type MapBot = Pick<BotRecord, "id" | "name" | "section" | "computer" | "cloudBackend" | "hidden">;
@@ -42,10 +45,14 @@ export function mapComputers(input: {
   const usesTeam = new Set(teams.flatMap((computer) => sharedBy(computer).map((bot) => bot.id)));
   const own = bots.filter((bot) => bot.cloudBackend !== "vps" && (bot.computer === "cloud" || (!usesTeam.has(bot.id) && input.machine(bot.id) !== undefined)));
   return [
-    ...own.map((bot) => ({
-      id: bot.id, kind: "bot" as const, name: bot.name, botIds: [bot.id],
-      state: mapComputerState(input.machine(bot.id), input.working(bot.id)),
-    })),
+    ...own.map((bot) => {
+      const machine = input.machine(bot.id);
+      return {
+        id: bot.id, kind: "bot" as const, name: bot.name, botIds: [bot.id],
+        ...(machine?.surface ? { surface: machine.surface } : {}),
+        state: mapComputerState(machine, input.working(bot.id)),
+      };
+    }),
     ...teams.map((computer) => {
       const owner = teamComputerOwner(computer.id);
       return {
@@ -71,8 +78,23 @@ export function frameForCaller(frame: NonNullable<ReturnType<ComputerFrames["fra
   return { version: frame.version, at: frame.at, mime: frame.mime, source: frame.source, ...(send ? { data: frame.data } : {}) };
 }
 
-async function captureThumbnail(cfg: AppConfig, boxId: string, signal: AbortSignal): Promise<{ data: string; mime: string }> {
-  const command = boat.panelShotCommand({ width: MAP_FRAME_WIDTH, quality: MAP_FRAME_QUALITY, framePath: MAP_FRAME_PATH });
+/** The Local VM captures without a signal of its own, so a map capture that gives up stops waiting for it. */
+function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
+/** A bot's own desktop on this machine: the same small frame the cloud computers send, capped for the map. */
+async function captureLocalVmThumbnail(botId: string, signal: AbortSignal): Promise<{ data: string; mime: string }> {
+  const frame = await abortable(containerComputerFrame(undefined, undefined, perBotLocalVmTarget(botId), MAP_FRAME_WIDTH), signal);
+  return { data: frame.png, mime: `image/${frame.format}` };
+}
+
+async function captureThumbnail(cfg: AppConfig, boxId: string, signal: AbortSignal): Promise<{ data: string; mime: string }> {  const command = boat.panelShotCommand({ width: MAP_FRAME_WIDTH, quality: MAP_FRAME_QUALITY, framePath: MAP_FRAME_PATH });
   const out = await boat.runCommand(cfg, boxId, command, { timeoutMs: 20_000, signal });
   if (!/captured/.test(out.stdout)) throw new Error("screen capture failed on the cloud computer");
   const data = await boat.readFileBase64(cfg, boxId, MAP_FRAME_PATH, signal);
@@ -90,34 +112,52 @@ export function createComputerFramesRoutes(deps: ComputerFramesRouteDeps, frames
   };
   const cache = frames ?? createComputerFrames({
     listMachines: async () => {
-      const inventory = await boat.listManagedBoats(cfg, deps.managedBoatOwners(), { adoptLegacy: false });
-      if (!inventory.available) return null;
-      return inventory.instances.flatMap((instance) => instance.ownerBotId && instance.state !== "removing"
-        ? [{ owner: instance.ownerBotId, boxId: instance.boxId, state: boatHealth.notRespondingSince(instance.boxId) === null ? instance.state : "error" }] : []);
+      const [inventory, locals] = await Promise.all([
+        boat.boatConfigured(cfg)
+          ? boat.listManagedBoats(cfg, deps.managedBoatOwners(), { adoptLegacy: false }).catch(() => null)
+          : Promise.resolve(null),
+        deps.localVmMachines().catch(() => []),
+      ]);
+      const boats = inventory?.available
+        ? inventory.instances.flatMap((instance) => instance.ownerBotId && instance.state !== "removing"
+          ? [{ owner: instance.ownerBotId, boxId: instance.boxId, state: boatHealth.notRespondingSince(instance.boxId) === null ? instance.state : "error" }] : [])
+        : [];
+      // A bot's own desktop on the map, whether it is a cloud computer or a Local VM this machine runs.
+      const desktops = locals.map(({ botId, key }) => ({ owner: botId, boxId: key, state: "running" }));
+      return [...boats, ...desktops];
     },
-    capture: (boxId, signal) => captureThumbnail(cfg, boxId, signal),
+    capture: (machine, signal) => machine.boxId.startsWith("vm:")
+      ? captureLocalVmThumbnail(machine.boxId.slice("vm:".length), signal)
+      : captureThumbnail(cfg, machine.boxId, signal),
     turnFrame: (boxId) => {
       const turn = latestTurnFrame(`computer:box:${boxId}`);
       return turn ? { data: turn.frame.png, mime: turn.frame.mime, at: turn.at } : undefined;
     },
     working,
     held: (owner) => computerControl.snapshot(owner).held,
-    paused: () => deps.computerProviderConfigTransitions.has("box") || !boat.boatConfigured(cfg),
+    paused: () => deps.computerProviderConfigTransitions.has("box"),
   });
   return async ({ res, url, path, method, json }) => {
     if (method !== "GET" || path !== "/api/computers/frames") return PASS;
     res.setHeader("cache-control", "private, no-store");
     const configured = boat.boatConfigured(cfg);
-    if (configured) await cache.watch();
+    // A machine with no Boat at all still has its own desktop captured here, but only while a turn is working.
+    if (configured || store.bots.some((bot) => deps.botHasActiveTurn(bot.id))) await cache.watch();
     const have = parseHave(url.searchParams.get("have"));
     const computers: MapComputer[] = mapComputers({
       bots: store.bots, teamComputers: teamComputers.list(),
-      machine: (owner) => configured ? cache.machine(owner) : undefined, working,
+      // A Local VM needs no provider: its machine is listed from this computer either way.
+      machine: (owner) => cache.machine(owner), working,
     }).map((computer) => {
-      const frame = configured ? cache.frame(computer.id) : undefined;
+      const frame = cache.frame(computer.id);
       return frame ? { ...computer, frame: frameForCaller(frame, have.get(computer.id)) } : computer;
     });
-    const payload: MapComputersPayload = { configured, available: configured && cache.available(), now: Date.now(), computers };
+    const payload: MapComputersPayload = {
+      configured,
+      available: cache.available(),
+      now: Date.now(),
+      computers,
+    };
     return json(res, 200, payload);
   };
 }

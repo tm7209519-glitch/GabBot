@@ -69,6 +69,8 @@ export interface ComputerRouteDeps {
   perBotLocalVmOccupants(runtime: Runtime): Promise<LocalVmOccupant[]>;
   /** Gives back seats nobody is using before a refusal; returns what it released. */
   reclaimStalePerBotLocalVms(runtime: Runtime, keepBotId?: string): Promise<LocalVmOccupant[]>;
+  /** The Local VMs running now, for the Team map's own-computer layer. */
+  localVmMachines(): Promise<{ botId: string; key: string }[]>;
   teamComputersPayload(): Promise<unknown>;
   teamComputerInUse(computer: TeamComputerRecord): boolean;
   managedBoatOwners(): boat.ManagedBoatOwner[];

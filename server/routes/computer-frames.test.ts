@@ -28,6 +28,12 @@ describe("map computers", () => {
     ]);
   });
 
+  it("draws a bot's own Local VM desktop under the same node, with no Boat account involved", () => {
+    const machines = new Map([["fay", { owner: "fay", boxId: "vm:fay", state: "running" }]]);
+    const nodes = mapComputers({ bots, teamComputers, machine: (owner) => machines.get(owner), working: () => true });
+    expect(nodes).toContainEqual({ id: "fay", kind: "bot", name: "Fay", botIds: ["fay"], state: "working" });
+  });
+
   it("reads the have list and sends a turn frame only to a caller without any frame", () => {
     expect([...parseHave("ada:map-5,computer_x:turn-9,bad")]).toEqual([["ada", "map-5"], ["computer_x", "turn-9"]]);
     const turn = { data: "big", mime: "image/jpeg", at: 9, source: "turn" as const, version: "turn-9" };
@@ -60,7 +66,7 @@ describe("GET /api/computers/frames", () => {
     const handler = createComputerFramesRoutes({
       cfg: {} as any, store: { bots } as any, teamComputers: { list: () => teamComputers as any },
       computerControl: { snapshot: () => ({ held: false }) } as any, computerProviderConfigTransitions: new Set(),
-      managedBoatOwners: () => [], botHasActiveTurn: () => false, teamComputerInUse: () => false,
+      managedBoatOwners: () => [], botHasActiveTurn: () => false, teamComputerInUse: () => false, localVmMachines: async () => [],
     }, frames);
     expect((await request(handler, "/api/other")).out).toBe(PASS);
     const { body } = await request(handler);

@@ -13,7 +13,7 @@ function harness(machines: FrameMachine[], overrides: Partial<ComputerFramesOpti
   let lists = 0;
   const frames = createComputerFrames({
     listMachines: async () => { lists += 1; return listed; },
-    capture: async (boxId) => { captured.push(boxId); return { data: `frame-of-${boxId}`, mime: "image/jpeg" }; },
+    capture: async (machine) => { captured.push(machine.boxId); return { data: `frame-of-${machine.boxId}`, mime: "image/jpeg" }; },
     turnFrame: (boxId) => turn.get(boxId),
     working: (owner) => working.has(owner),
     held: (owner) => held.has(owner),

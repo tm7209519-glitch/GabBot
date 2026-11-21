@@ -1,13 +1,15 @@
 // Boat answers about 1,000 API requests a minute per IP and one screen costs two (a command, then reading the file),
 // so the Team map shares a small global frame budget and leaves the rest to the bots' own computer calls.
-import type { MapComputerState } from "../shared/map-computer.ts";
+import type { MapComputerState, MapComputerSurface } from "../shared/map-computer.ts";
 import { SLEEPING_BOAT_STATES } from "./boat.ts";
 
-/** A cloud computer this installation manages, keyed by its owner: a bot id, or a team computer's owner key. */
+/** A computer this installation can show on the map, keyed by its frame key: a Boat box, or `vm:<botId>`. */
 export interface FrameMachine {
   owner: string;
   boxId: string;
   state: string;
+  /** Absent means the bot's desktop. */
+  surface?: MapComputerSurface;
 }
 
 export interface MapFrame {
@@ -23,7 +25,7 @@ export interface ComputerFramesOptions {
   /** One provider listing; null when it could not be read. */
   listMachines(): Promise<FrameMachine[] | null>;
   /** Only ever called for a machine the last listing showed running. */
-  capture(boxId: string, signal: AbortSignal): Promise<{ data: string; mime: string }>;
+  capture(machine: FrameMachine, signal: AbortSignal): Promise<{ data: string; mime: string }>;
   turnFrame(boxId: string): { data: string; mime: string; at: number } | undefined;
   working(owner: string): boolean;
   /** A person controls this computer: nothing on it may be captured. */
@@ -149,7 +151,7 @@ export function createComputerFrames(options: ComputerFramesOptions) {
     inFlight.add(machine.boxId);
     captures += 1;
     try {
-      const shot = await options.capture(machine.boxId, AbortSignal.any([closing.signal, AbortSignal.timeout(captureTimeoutMs)]));
+      const shot = await options.capture(machine, AbortSignal.any([closing.signal, AbortSignal.timeout(captureTimeoutMs)]));
       // The person may have taken control while the frame was on its way.
       if (options.held(machine.owner)) return;
       const at = now();

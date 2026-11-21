@@ -12329,6 +12329,19 @@ ROUTES.push(createComputerRoutes({
     ...perBotLocalVmSeatProbe(runtime), remove: removePerBotLocalVm, keepBotId,
   }),
   managedBoatOwners, providerTransitionMessage, botHasActiveTurn, localVmLeaseKey: sharedVm.leaseKey, botComputerControlSnapshot: sharedVm.snapshot,
+  localVmMachines: async () => {
+    // Only a bot whose turn is working, and only a desktop this computer actually runs: the map shows live work.
+    const bots = store.bots.filter((bot) => botHasActiveTurn(bot.id));
+    if (bots.length === 0) return [];
+    const runtime = await containerRuntimeStatus();
+    if (!runtime.runtime || !runtime.daemonUp) return [];
+    const rows = await Promise.all(bots.map(async (bot) => {
+      const target = perBotLocalVmTarget(bot.id);
+      const status = await containerComputerStatus(undefined, undefined, target).catch(() => null);
+      return status?.container === "running" ? { botId: bot.id, key: `vm:${bot.id}` } : null;
+    }));
+    return rows.filter((row): row is { botId: string; key: string } => row !== null);
+  },
   computerPreviewBot, computerPreviewSurface, claimTeamComputerLifecycle, claimBotComputerLifecycle,
   claimBoatInventoryRequest, claimManagedBoatMutation, claimManagedVpsMutation, cloudComputerUsed: owner => cloudComputerPower.used(owner), boatRecovery, cloudComputerOwner: botComputerControlKey,
 }));
