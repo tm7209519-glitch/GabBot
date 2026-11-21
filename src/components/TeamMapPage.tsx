@@ -7,6 +7,7 @@ import {
   EMPTY_TEAM_MAP_SNAPSHOT,
   buildTeamMapEdges,
   buildTeamMapSections,
+  liveTeamEdges,
   teamMapBotCount,
   type TeamMapEdge,
   type TeamMapSnapshot,
@@ -294,6 +295,8 @@ export function TeamMapPage() {
     return buildTeamMapSections(bots, names).sort((a, b) => order(a.key) - order(b.key));
   }, [bots, state.sections, state.groups]);
   const edges = useMemo(() => buildTeamMapEdges(bots, snapshot), [bots, snapshot]);
+  // Redrawn on each 3-second snapshot: a conversation stops being live as its last message ages out.
+  const liveEdges = useMemo(() => liveTeamEdges(bots, snapshot, Date.now()), [bots, snapshot]);
   // A machine with no Boat still has screens worth showing: a bot working on its own desktop, browser or phone.
   const anyComputer = bots.some((bot) => bot.computer === "cloud" && bot.cloudBackend !== "vps")
     || computers.some((computer) => computer.section !== null)
@@ -395,6 +398,7 @@ export function TeamMapPage() {
       <TeamCanvas sections={sections} canManage={!remoteClient && admin !== false} onMove={requestMove} taggedBotIds={taggedBotIds} sent={sent} bottomInset={bots.length ? 96 : 0}
         settling={!remoteClient && (!computersChoiceLoaded || (showComputers && !mapComputers.answered))}
         connectedBotIds={state.settingsOpen ? edges.flatMap((edge) => edge.sourceBotId === state.selectedId ? [edge.targetBotId] : edge.targetBotId === state.selectedId ? [edge.sourceBotId] : []) : []}
+        liveEdges={liveEdges}
         onComputer={(bot) => openBotSettings(dispatch, "access", { botId: bot.id })}
         computers={showComputers && computersChoiceLoaded && !remoteClient ? mapComputers.computers : undefined} computerFrames={mapComputers.frames}
         onOpenComputer={(computer) => computer.kind === "team" ? setComputersOpen(true) : dispatch({ type: "toggleComputer", open: true, botId: computer.id })}

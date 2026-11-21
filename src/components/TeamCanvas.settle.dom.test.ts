@@ -14,13 +14,14 @@ const fixture = vi.hoisted(() => {
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     computers: [] as MapComputer[],
     computersAnswer: true,
+    teamMap: { collaborations: [], queued: [], running: [] } as unknown as Record<string, unknown>,
   };
 });
 
 async function fakeApi(path: string) {
   await new Promise((resolve) => setTimeout(resolve, 5));
   if (path.startsWith("/.well-known/openmausbot/environment")) return { environmentId: "fixture" };
-  if (path.startsWith("/api/team-map")) return { collaborations: [], queued: [], running: [] };
+  if (path.startsWith("/api/team-map")) return structuredClone(fixture.teamMap);
   if (path.startsWith("/api/computers/frames")) {
     if (!fixture.computersAnswer) return new Promise(() => {});
     return { computers: structuredClone(fixture.computers), configured: true, available: true, now: Date.now() };
@@ -171,4 +172,23 @@ it("keeps a bot's second surface as its own card instead of dropping it", async 
   const nodes = [...container.querySelectorAll("[data-computer-node]")].map((node) => node.getAttribute("data-computer-node"));
   expect(nodes).toEqual(expect.arrayContaining(["browser:ana", "talk:ana"]));
   expect(container.querySelector("[data-conversation-mirror]")?.textContent).toContain("twice");
+});
+
+it("draws a line between two bots while they talk, and none once the thread goes quiet", async () => {
+  const now = Date.now();
+  const talking = (lastAt: number) => ({
+    collaborations: [{ groupId: "dm", kind: "dm" as const, botIds: ["ana", "ben"], lastAt }],
+    queued: [], running: [],
+  });
+  fixture.teamMap = talking(now - 10_000) as unknown as Record<string, unknown>;
+  fixture.set({ ...initialState, bots: team(true), sections: ["Sales", "Ops"] });
+  root.render(createElement(TeamMapPage));
+  for (let tick = 0; tick < 200 && !container.querySelector("[data-live-edge]"); tick++) await new Promise((resolve) => setTimeout(resolve, 1));
+  const live = [...container.querySelectorAll("[data-live-edge]")].map((node) => node.getAttribute("data-live-edge"));
+  expect(live).toEqual(["live"]);
+  expect(container.querySelector("[data-live-edge]")?.getAttribute("d")).toMatch(/^M[\d.]+ [\d.]+ C/);
+
+  fixture.teamMap = talking(now - 30 * 60_000) as unknown as Record<string, unknown>;
+  await new Promise((resolve) => setTimeout(resolve, 3_500));
+  expect(container.querySelectorAll("[data-live-edge]").length).toBe(0);
 });

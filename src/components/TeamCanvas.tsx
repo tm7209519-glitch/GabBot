@@ -5,7 +5,7 @@ import { teamBotName, useTeamPeople } from "@/state/team-people";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { teamMapStatus, type TeamMapSection } from "@/lib/team-map";
+import { teamMapStatus, type TeamMapLiveEdge, type TeamMapSection } from "@/lib/team-map";
 import { COMPUTER_DRAG_TYPE, fitTeams, layoutTeams, orderBots, parseBotOrders, parsePositions, reorderBot, teamSize, zoomAt, type Point, type View } from "@/lib/team-canvas";
 import { bestColumns, polylinePath, teamGeometry, type TeamGeometry } from "@/lib/team-canvas-computers";
 import { teamComputersFor, type ShownFrame } from "@/lib/map-computers";
@@ -86,6 +86,30 @@ function BotCard({ bot, selected, moving, connected, tagged = false, sent, onCom
 }
 
 const NO_COMPUTERS: MapComputer[] = [];
+const NO_LIVE_EDGES: TeamMapLiveEdge[] = [];
+
+/** Layout runs each render; only a moved card may replace the measured rects. */
+function sameRects(
+  previous: Record<string, { x: number; y: number; w: number; h: number }>,
+  next: Record<string, { x: number; y: number; w: number; h: number }>,
+): boolean {
+  const keys = Object.keys(next);
+  if (keys.length !== Object.keys(previous).length) return false;
+  return keys.every((key) => {
+    const left = previous[key], right = next[key];
+    return left !== undefined && Math.abs(left.x - right.x) < 0.5 && Math.abs(left.y - right.y) < 0.5
+      && Math.abs(left.w - right.w) < 0.5 && Math.abs(left.h - right.h) < 0.5;
+  });
+}
+
+/** A conversation's line: out of one card's side, into the other's, bowed so it passes between them. */
+function liveEdgePath(from: { x: number; y: number; w: number; h: number }, to: { x: number; y: number; w: number; h: number }): string {
+  const rightwards = to.x >= from.x;
+  const start = { x: from.x + (rightwards ? from.w : 0), y: from.y + from.h / 2 };
+  const end = { x: to.x + (rightwards ? 0 : to.w), y: to.y + to.h / 2 };
+  const bow = Math.max(24, Math.abs(end.x - start.x) / 2);
+  return `M${start.x} ${start.y} C${start.x + (rightwards ? bow : -bow)} ${start.y}, ${end.x - (rightwards ? bow : -bow)} ${end.y}, ${end.x} ${end.y}`;
+}
 /** The longest the teams stay hidden while the saved layout and the computers beside them are still on their way. */
 const SETTLE_LIMIT_MS = 1_500;
 
@@ -98,7 +122,7 @@ function currentActivity(bot: Bot | undefined, instances: ReturnType<typeof useS
   return bot.tasks?.find((task) => task.busy && task.threadId !== bot.threadId && task.title.trim())?.title;
 }
 
-export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemory, onEditTeam, onDeleteTeam, onComputer, onComputerDrop, onTeamComputer, teamComputers = {}, connectedBotIds = [], computers = NO_COMPUTERS, computerFrames = {}, onOpenComputer, taggedBotIds = [], sent, bottomInset = 0, settling = false }: {
+export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemory, onEditTeam, onDeleteTeam, onComputer, onComputerDrop, onTeamComputer, teamComputers = {}, connectedBotIds = [], computers = NO_COMPUTERS, computerFrames = {}, onOpenComputer, taggedBotIds = [], sent, bottomInset = 0, settling = false, liveEdges = NO_LIVE_EDGES }: {
   sections: TeamMapSection<Bot>[];
   canManage: boolean;
   onMove: (bot: Bot, destination: string) => Promise<boolean | void>;
@@ -124,9 +148,29 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
   bottomInset?: number;
   /** Something that changes the layout, such as the computers drawn beside the bots, is still loading. */
   settling?: boolean;
+  /** Conversations drawn between two bots' cards: a room's speaker, a handoff in flight, or a private thread. */
+  liveEdges?: TeamMapLiveEdge[];
 }) {
   const { state } = useStore();
   const viewport = useRef<HTMLDivElement>(null);
+  // Where each bot's card sits inside its team tile, measured rather than recomputed: the two layouts differ.
+  const cardEls = useRef(new Map<string, HTMLElement>());
+  const [cardRects, setCardRects] = useState<Record<string, { x: number; y: number; w: number; h: number }>>({});
+  useLayoutEffect(() => {
+    const next: Record<string, { x: number; y: number; w: number; h: number }> = {};
+    for (const [botId, element] of cardEls.current) {
+      const tile = element.closest<HTMLElement>("section[data-team-key]");
+      if (!tile) continue;
+      const outer = tile.getBoundingClientRect(), inner = element.getBoundingClientRect();
+      next[botId] = {
+        x: (inner.left - outer.left) / view.scale,
+        y: (inner.top - outer.top) / view.scale,
+        w: inner.width / view.scale,
+        h: inner.height / view.scale,
+      };
+    }
+    setCardRects((previous) => sameRects(previous, next) ? previous : next);
+  });
   const gesture = useRef<Gesture | null>(null);
   const suppressClick = useRef(false);
   const keyboardFocus = useRef(false);
@@ -431,7 +475,8 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
         const hierarchy = section.chiefs.length > 0 && section.members.length > 0;
         const dropping = computerDropKey === section.key || (dragged && dropKey === section.key && (dragged.bot.section?.trim() ?? "") !== section.key);
         const computer = Object.hasOwn(teamComputers, section.key) ? teamComputers[section.key] : undefined;
-        const renderBot = (bot: Bot) => <div key={bot.id} className="relative">
+        const renderBot = (bot: Bot) => <div key={bot.id} className="relative"
+          ref={(element) => { if (element) cardEls.current.set(bot.id, element); else cardEls.current.delete(bot.id); }}>
           {insertion?.botId === bot.id && <div className={cn("pointer-events-none absolute inset-x-1 h-0.5 rounded bg-accent", insertion.after ? "-bottom-[9px]" : "-top-[9px]")} />}
           <BotCard bot={bot} selected={state.selectedId === bot.id && state.settingsOpen} moving={dragged?.bot.id === bot.id || moving === bot.id}
             connected={connectedBotIds.includes(bot.id)} tagged={taggedBotIds.includes(bot.id)} sent={sent?.botIds.includes(bot.id) ? sent.key : undefined} onComputer={onComputer} onArrange={layoutLoaded ? arrangeBot : undefined} />
@@ -479,6 +524,18 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
             </details>}
           </header>
           {dropping && <div className="pointer-events-none absolute -top-7 left-2 z-30 max-w-[calc(100%-16px)] truncate rounded-md bg-accent px-2 py-1 text-[10px] text-white shadow-sm">{dropHint}</div>}
+          {liveEdges.length > 0 && (() => {
+            const here = new Set([...section.chiefs, ...section.members].map((bot) => bot.id));
+            const drawn = liveEdges.filter((edge) => here.has(edge.sourceBotId) && here.has(edge.targetBotId)
+              && cardRects[edge.sourceBotId] !== undefined && cardRects[edge.targetBotId] !== undefined);
+            if (drawn.length === 0) return null;
+            return <svg aria-hidden className="pointer-events-none absolute inset-0 overflow-visible" width={tile.width} height={tile.height}>
+              {drawn.map((edge) => <path key={`live-${edge.sourceBotId}-${edge.targetBotId}`} data-live-edge={edge.live ? "live" : "recent"}
+                d={liveEdgePath(cardRects[edge.sourceBotId]!, cardRects[edge.targetBotId]!)} fill="none" strokeLinecap="round"
+                strokeWidth={edge.live ? 2 : 1.25} strokeDasharray={edge.live ? "6 5" : "2 6"}
+                className={edge.live ? (edge.directed ? "animate-link-flow stroke-success/70" : "animate-link-flow stroke-accent/70") : "stroke-ink-secondary/25"} />)}
+            </svg>;
+          })()}
           {geometry ? <>
             <svg aria-hidden className="pointer-events-none absolute inset-0 overflow-visible" width={tile.width} height={tile.height}>
               {geometry.tree.map((line, lineIndex) => <path key={`tree-${lineIndex}`} d={polylinePath(line)} fill="none" strokeWidth={1.5} className="stroke-ink-secondary/25" />)}

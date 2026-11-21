@@ -14482,18 +14482,36 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // Prompts and replies never leave their transcripts: this projection carries only ids, relationships, labels and timestamps.
     if (method === "GET" && path === "/api/team-map") {
       const mapped = new Set(store.bots.filter((bot) => !bot.hidden && visible.bot(bot.id)).map((bot) => bot.id));
+      // Who spoke last in a room: a bot's message names its author, so the map can draw the speaker outwards.
+      const speakerOf = (threadId: string): string | undefined => {
+        const messages = store.messagesFor(threadId);
+        for (let index = messages.length - 1; index >= 0; index -= 1) {
+          const from = (messages[index] as { from?: { botId?: string } }).from;
+          if (from?.botId) return from.botId;
+        }
+        return undefined;
+      };
+      const recentFloor = Date.now() - 10 * 60_000;
       const collaborations = store.groups
         .filter(
           (group) =>
-            group.dm === true &&
-            group.memberIds.length === 2 &&
+            group.memberIds.length >= 2 &&
+            group.memberIds.length <= 8 &&
             group.memberIds.every((botId) => mapped.has(botId)),
         )
-        .map((group) => ({
-          groupId: group.id,
-          botIds: [group.memberIds[0], group.memberIds[1]] as [string, string],
-          lastAt: lastRowAt(group.threadId) ?? group.createdAt,
-        }))
+        .map((group) => {
+          const lastAt = lastRowAt(group.threadId) ?? group.createdAt;
+          const dm = group.dm === true && group.memberIds.length === 2;
+          return {
+            groupId: group.id,
+            kind: dm ? ("dm" as const) : ("room" as const),
+            botIds: dm ? [group.memberIds[0]!, group.memberIds[1]!] : [...group.memberIds],
+            lastAt,
+            ...(dm ? {} : { speakerBotId: speakerOf(group.threadId) }),
+          };
+        })
+        // A private thread is worth drawing whenever it was used; a room only while it is still warm.
+        .filter((entry) => entry.kind === "dm" || entry.lastAt >= recentFloor)
         .sort((a, b) => b.lastAt - a.lastAt);
       const handoffs = coordinator.liveEdges()
         .filter((edge) =>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { setLocale } from "./i18n";
-import { buildTeamMapEdges, buildTeamMapSections, teamMapBotCount, teamMapStatus, type TeamMapSnapshot } from "./team-map";
+import { buildTeamMapEdges, buildTeamMapSections, liveTeamEdges, teamMapBotCount, teamMapStatus, type TeamMapSnapshot } from "./team-map";
 
 const bots = [
   { id: "chief", name: "Atlas", section: "Work", chiefOfStaff: true, busy: true },
@@ -79,5 +79,42 @@ describe("team map header", () => {
     expect(teamMapBotCount(1)).toBe("1 bot");
     expect(teamMapBotCount(0)).toBe("0 bots");
     expect(teamMapBotCount(2)).toBe("2 bots");
+  });
+});
+
+describe("live team edges", () => {
+  const now = 1_000_000;
+  const bots = [{ id: "a", name: "A" }, { id: "b", name: "B" }, { id: "c", name: "C" }, { id: "d", name: "D" }];
+  const snapshot = (patch: Partial<TeamMapSnapshot> = {}): TeamMapSnapshot => ({ collaborations: [], queued: [], running: [], ...patch });
+
+  it("draws a private thread as one undirected line, live while it is fresh", () => {
+    const fresh = liveTeamEdges(bots, snapshot({ collaborations: [{ groupId: "dm", kind: "dm", botIds: ["a", "b"], lastAt: now - 30_000 }] }), now);
+    expect(fresh).toEqual([{ sourceBotId: "a", targetBotId: "b", directed: false, live: true, groupId: "dm" }]);
+    const stale = liveTeamEdges(bots, snapshot({ collaborations: [{ groupId: "dm", kind: "dm", botIds: ["a", "b"], lastAt: now - 5 * 60_000 }] }), now);
+    expect(stale[0]).toMatchObject({ live: false });
+  });
+
+  it("draws a room from its newest speaker to the bots it addressed, and drops the oldest threads", () => {
+    const room = { groupId: "room", kind: "room" as const, botIds: ["a", "b", "c", "d"], lastAt: now - 10_000, speakerBotId: "b" };
+    const edges = liveTeamEdges(bots, snapshot({ collaborations: [room, { groupId: "old", kind: "dm", botIds: ["a", "c"], lastAt: now - 11 * 60_000 }] }), now);
+    expect(edges.map((edge) => `${edge.sourceBotId}->${edge.targetBotId}`)).toEqual(["b->a", "b->c", "b->d"]);
+    expect(edges.every((edge) => edge.directed && edge.live)).toBe(true);
+  });
+
+  it("lets a handoff in flight win over the thread it happens in", () => {
+    const edges = liveTeamEdges(bots, snapshot({
+      collaborations: [{ groupId: "dm", kind: "dm", botIds: ["a", "b"], lastAt: now - 60_000 }],
+      running: [{ sourceBotId: "b", targetBotId: "a", threadId: "t" }],
+    }), now);
+    expect(edges).toHaveLength(1);
+    expect(edges[0]).toMatchObject({ sourceBotId: "b", targetBotId: "a", directed: true, live: true });
+  });
+
+  it("never draws a hidden bot or a bot that is not on the map", () => {
+    const edges = liveTeamEdges([{ id: "a", name: "A" }, { id: "b", name: "B", hidden: true }], snapshot({
+      collaborations: [{ groupId: "dm", kind: "dm", botIds: ["a", "b"], lastAt: now }],
+      running: [{ sourceBotId: "a", targetBotId: "ghost", threadId: "t" }],
+    }), now);
+    expect(edges).toEqual([]);
   });
 });
