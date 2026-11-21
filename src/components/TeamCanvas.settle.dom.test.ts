@@ -142,3 +142,20 @@ it("shows the teams anyway when the computers never answer", async () => {
   await new Promise((resolve) => setTimeout(resolve, 3_000));
   expect(look()).toContain("cards 5");
 });
+
+it("draws the browser, phone and conversation cards beside a working bot", async () => {
+  fixture.computers = [
+    { id: "browser:ana", kind: "bot", surface: "browser", name: "ana", botIds: ["ana"], state: "working", frame: { version: "map-1", at: 1, mime: "image/png", source: "map" } },
+    { id: "phone:ben", kind: "bot", surface: "phone", name: "ben", botIds: ["ben"], state: "working" },
+    { id: "talk:cy", kind: "bot", surface: "conversation", name: "cy", botIds: ["cy"], state: "working", mirror: { at: 2, text: "› hello\n• working" } },
+  ];
+  fixture.set({ ...initialState, bots: team(true), sections: ["Sales", "Ops"] });
+  root.render(createElement(TeamMapPage));
+  for (let tick = 0; tick < 200 && !container.querySelector("[data-computer-node]"); tick++) await new Promise((resolve) => setTimeout(resolve, 1));
+  const titles = [...container.querySelectorAll("[data-computer-node] button")].map((node) => node.getAttribute("title") ?? "");
+  expect(titles.some((title) => title.includes("Browser"))).toBe(true);
+  expect(titles.some((title) => title.includes("Phone"))).toBe(true);
+  const mirror = container.querySelector("[data-conversation-mirror]");
+  expect(mirror?.textContent).toContain("hello");
+  expect(mirror?.textContent).toContain("working");
+});

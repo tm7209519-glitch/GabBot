@@ -20,11 +20,25 @@ export function computerForBot(computers: readonly MapComputer[], botId: string)
     ?? computers.find((computer) => computer.kind === "team" && computer.botIds.includes(botId));
 }
 
+/** Which surface a bot's one map card shows when it has several: what it is doing beats where it sits. */
+const SURFACE_RANK: Record<string, number> = { browser: 0, phone: 1, conversation: 2, computer: 3 };
+
 export function teamComputersFor(sectionKey: string, botIds: readonly string[], computers: readonly MapComputer[]): TeamComputers {
   const ids = new Set(botIds);
   const team = computers.find((computer) => computer.kind === "team" && computer.section === sectionKey);
+  // One card per bot: the layout gives each bot a single slot beside its row.
+  const own = new Map<string, string>();
+  for (const computer of computers) {
+    if (computer.kind !== "bot") continue;
+    for (const botId of computer.botIds) {
+      if (!ids.has(botId)) continue;
+      const current = own.get(botId);
+      const currentRank = current === undefined ? Infinity : SURFACE_RANK[computers.find((entry) => entry.id === current)?.surface ?? "computer"] ?? 3;
+      if (current === undefined || (SURFACE_RANK[computer.surface ?? "computer"] ?? 3) < currentRank) own.set(botId, computer.id);
+    }
+  }
   return {
-    own: new Map(computers.filter((computer) => computer.kind === "bot" && ids.has(computer.id)).map((computer) => [computer.id, computer.id])),
+    own,
     ...(team ? { team: { id: team.id, botIds: team.botIds.filter((id) => ids.has(id)) } } : {}),
   };
 }
