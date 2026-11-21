@@ -1,8 +1,8 @@
 /** How the Team map names a computer's state. */
 export type MapComputerState = "starting" | "working" | "idle" | "asleep" | "off" | "problem";
 
-/** What a bot is working on in the Team map: its desktop, its own browser, or its phone. Absent means a desktop. */
-export type MapComputerSurface = "computer" | "browser" | "phone";
+/** What a bot is working on in the Team map: its desktop, its own browser, its phone, or its conversation. */
+export type MapComputerSurface = "computer" | "browser" | "phone" | "conversation";
 
 /** One computer drawn on the Team map. `id` is its owner: the bot's id, or the team computer's owner key. */
 export interface MapComputer {
@@ -15,6 +15,8 @@ export interface MapComputer {
   section?: string;
   botIds: string[];
   state: MapComputerState;
+  /** A conversation mirror: the bot's newest lines while it works, instead of a screen. */
+  mirror?: { at: number; text: string };
   /** `data` (base64) comes only when the caller does not already hold this version; the event stream carries turn frames. */
   frame?: { version: string; at: number; mime: string; source: "turn" | "map"; data?: string };
 }

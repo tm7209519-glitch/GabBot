@@ -1,11 +1,11 @@
 import { memo } from "react";
-import { Loader2, Moon, MonitorOff, TriangleAlert } from "lucide-react";
+import { Globe, Loader2, MessagesSquare, MonitorOff, Moon, Smartphone, TriangleAlert } from "lucide-react";
 import type { Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { MONITOR_HEIGHT, MONITOR_WIDTH } from "@/lib/team-canvas-computers";
-import type { MapComputer, MapComputerState } from "../../shared/map-computer";
+import type { MapComputer, MapComputerState, MapComputerSurface } from "../../shared/map-computer";
 import { BotAvatar } from "./Avatar";
 
 const STATE_LABEL: Record<MapComputerState, LocaleKey> = {
@@ -25,6 +25,13 @@ const STATE_DOT: Record<MapComputerState, string> = {
   problem: "bg-danger",
 };
 
+/** The icons and words that name what a bot is working on, beside its desktop's own card. */
+const SURFACE: Partial<Record<MapComputerSurface, { icon: typeof Globe; label: LocaleKey }>> = {
+  browser: { icon: Globe, label: "mapComputer.surface.browser" },
+  phone: { icon: Smartphone, label: "mapComputer.surface.phone" },
+  conversation: { icon: MessagesSquare, label: "mapComputer.surface.conversation" },
+};
+
 /** A bot's computer on the Team map: a small monitor with its live screen, state and the bots that use it. */
 export const ComputerNode = memo(function ComputerNode({ computer, bots, frameUrl, state, activity, x, y, onOpen }: {
   computer: MapComputer;
@@ -37,23 +44,34 @@ export const ComputerNode = memo(function ComputerNode({ computer, bots, frameUr
   onOpen?: () => void;
 }) {
   const live = state === "working";
-  const name = computer.kind === "team" ? computer.name : t("mapComputer.botComputer", { name: computer.name });
+  const surface = SURFACE[computer.surface ?? "computer"];
+  const surfaceLabel = surface ? t(surface.label) : null;
+  const name = computer.kind === "team" ? computer.name
+    : surfaceLabel ? `${computer.name} · ${surfaceLabel}` : t("mapComputer.botComputer", { name: computer.name });
+  const SurfaceIcon = surface?.icon;
   return <div data-computer-node={computer.id} className="absolute" style={{ left: x, top: y, width: MONITOR_WIDTH, height: MONITOR_HEIGHT }}>
     {live && <span aria-hidden className="pointer-events-none absolute -inset-[5px] animate-computer-glow rounded-[22px] border-2 border-success/70 shadow-[0_0_24px_rgba(52,199,89,0.35)]" />}
     <button type="button" onClick={onOpen} disabled={!onOpen} title={activity ? `${name} · ${activity}` : name}
       aria-label={t("mapComputer.open", { name, state: t(STATE_LABEL[state]) })}
       className="relative flex size-full flex-col rounded-[18px] border border-white/10 bg-[#0f1117] p-2 text-left shadow-[0_10px_30px_rgba(0,0,0,0.35)] outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default">
       <span className="relative block h-[160px] w-full overflow-hidden rounded-[8px] bg-[#06070b] [contain:paint]">
-        {frameUrl
-          ? <img src={frameUrl} alt="" draggable={false} decoding="async" className={cn("size-full object-cover", state === "asleep" || state === "off" ? "opacity-40 grayscale" : "")} />
-          : <span className="flex size-full flex-col items-center justify-center gap-2 bg-[radial-gradient(circle_at_50%_40%,#1b2030,#06070b_70%)] text-[11px] text-white/45">
-            {state === "starting" ? <Loader2 size={20} className="animate-spin" /> : state === "asleep" ? <Moon size={20} /> : state === "problem" ? <TriangleAlert size={20} /> : <MonitorOff size={20} />}
-            {t(state === "starting" ? "mapComputer.empty.starting" : state === "asleep" ? "mapComputer.empty.asleep" : state === "problem" ? "mapComputer.empty.problem" : state === "off" ? "mapComputer.empty.off" : "mapComputer.empty.waiting")}
-          </span>}
+        {computer.mirror
+          ? <span data-conversation-mirror className="block size-full overflow-hidden whitespace-pre-wrap break-words px-2.5 py-2 text-[10.5px] leading-[1.5] text-white/85">{computer.mirror.text}</span>
+          : frameUrl
+            ? <img src={frameUrl} alt="" draggable={false} decoding="async" className={cn("size-full object-cover", state === "asleep" || state === "off" ? "opacity-40 grayscale" : "")} />
+            : <span className="flex size-full flex-col items-center justify-center gap-2 bg-[radial-gradient(circle_at_50%_40%,#1b2030,#06070b_70%)] text-[11px] text-white/45">
+              {state === "starting" ? <Loader2 size={20} className="animate-spin" /> : state === "asleep" ? <Moon size={20} /> : state === "problem" ? <TriangleAlert size={20} /> : <MonitorOff size={20} />}
+              {t(state === "starting" ? "mapComputer.empty.starting" : state === "asleep" ? "mapComputer.empty.asleep" : state === "problem" ? "mapComputer.empty.problem" : state === "off" ? "mapComputer.empty.off" : "mapComputer.empty.waiting")}
+            </span>}
         <span className="absolute left-2 top-2 flex items-center gap-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium text-white/90 backdrop-blur-[2px]">
           <span className={cn("size-1.5 rounded-full", STATE_DOT[state], live && "animate-pulse")} />{t(STATE_LABEL[state])}
         </span>
-        {activity && live && <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/85 via-black/55 to-transparent px-2.5 pb-1.5 pt-6 text-[11px] leading-tight text-white/90">{activity}</span>}
+        {SurfaceIcon && (
+          <span title={surfaceLabel ?? undefined} aria-hidden className="absolute right-2 top-2 flex items-center justify-center rounded-full bg-black/65 p-1 text-white/80 backdrop-blur-[2px]">
+            <SurfaceIcon size={11} />
+          </span>
+        )}
+        {activity && live && !computer.mirror && <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/85 via-black/55 to-transparent px-2.5 pb-1.5 pt-6 text-[11px] leading-tight text-white/90">{activity}</span>}
       </span>
       <span className="flex h-[32px] min-w-0 items-center gap-2 px-1 pt-1.5">
         <span className="flex shrink-0 -space-x-1.5">

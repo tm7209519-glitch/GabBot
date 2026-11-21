@@ -69,8 +69,10 @@ export interface ComputerRouteDeps {
   perBotLocalVmOccupants(runtime: Runtime): Promise<LocalVmOccupant[]>;
   /** Gives back seats nobody is using before a refusal; returns what it released. */
   reclaimStalePerBotLocalVms(runtime: Runtime, keepBotId?: string): Promise<LocalVmOccupant[]>;
-  /** The Local VMs running now, for the Team map's own-computer layer. */
-  localVmMachines(): Promise<{ botId: string; key: string }[]>;
+  /** The bot's own surfaces in use now, its frames, and its conversation: the Team map's own-computer layer. */
+  ownSurfaces(): Promise<{ botId: string; key: string; surface: "computer" | "browser" | "phone" }[]>;
+  captureOwnSurface(key: string, signal: AbortSignal): Promise<{ data: string; mime: string }>;
+  conversationMirror(botId: string): { at: number; text: string } | null;
   teamComputersPayload(): Promise<unknown>;
   teamComputerInUse(computer: TeamComputerRecord): boolean;
   managedBoatOwners(): boat.ManagedBoatOwner[];

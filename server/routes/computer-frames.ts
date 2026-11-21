@@ -25,8 +25,12 @@ export interface ComputerFramesRouteDeps {
   managedBoatOwners(): boat.ManagedBoatOwner[];
   botHasActiveTurn(botId: string): boolean;
   teamComputerInUse(computer: TeamComputerRecord): boolean;
-  /** The Local VMs running now, each with the frame key its desktop is captured under. */
-  localVmMachines(): Promise<{ botId: string; key: string }[]>;
+  /** The bot's own surfaces running or in use now: its Local VM, its browser, its phone. */
+  ownSurfaces(): Promise<{ botId: string; key: string; surface: "computer" | "browser" | "phone" }[]>;
+  /** One frame of a surface listed by ownSurfaces, keyed the same way. */
+  captureOwnSurface(key: string, signal: AbortSignal): Promise<{ data: string; mime: string }>;
+  /** The bot's newest conversation lines, while its turn works. */
+  conversationMirror(botId: string): { at: number; text: string } | null;
 }
 
 type MapBot = Pick<BotRecord, "id" | "name" | "section" | "computer" | "cloudBackend" | "hidden">;
@@ -37,7 +41,7 @@ export function mapComputers(input: {
   teamComputers: readonly Pick<TeamComputerRecord, "id" | "name" | "section">[];
   machine(owner: string): FrameMachine | undefined;
   working(owner: string): boolean;
-}): Omit<MapComputer, "frame">[] {
+}): (Omit<MapComputer, "frame" | "mirror"> & { frameKey: string })[] {
   const bots = input.bots.filter((bot) => !bot.hidden);
   const teams = input.teamComputers.filter((computer) => computer.section !== null);
   const sharedBy = (computer: (typeof teams)[number]) => bots.filter((bot) =>
@@ -50,6 +54,7 @@ export function mapComputers(input: {
       return {
         id: bot.id, kind: "bot" as const, name: bot.name, botIds: [bot.id],
         ...(machine?.surface ? { surface: machine.surface } : {}),
+        frameKey: machine?.boxId ?? bot.id,
         state: mapComputerState(machine, input.working(bot.id)),
       };
     }),
@@ -57,6 +62,7 @@ export function mapComputers(input: {
       const owner = teamComputerOwner(computer.id);
       return {
         id: owner, kind: "team" as const, name: computer.name, section: computer.section!, botIds: sharedBy(computer).map((bot) => bot.id),
+        frameKey: input.machine(owner)?.boxId ?? owner,
         state: mapComputerState(input.machine(owner), input.working(owner)),
       };
     }),
@@ -112,23 +118,29 @@ export function createComputerFramesRoutes(deps: ComputerFramesRouteDeps, frames
   };
   const cache = frames ?? createComputerFrames({
     listMachines: async () => {
-      const [inventory, locals] = await Promise.all([
+      const [inventory, own] = await Promise.all([
         boat.boatConfigured(cfg)
           ? boat.listManagedBoats(cfg, deps.managedBoatOwners(), { adoptLegacy: false }).catch(() => null)
           : Promise.resolve(null),
-        deps.localVmMachines().catch(() => []),
+        deps.ownSurfaces().catch(() => []),
       ]);
       const boats = inventory?.available
         ? inventory.instances.flatMap((instance) => instance.ownerBotId && instance.state !== "removing"
           ? [{ owner: instance.ownerBotId, boxId: instance.boxId, state: boatHealth.notRespondingSince(instance.boxId) === null ? instance.state : "error" }] : [])
         : [];
-      // A bot's own desktop on the map, whether it is a cloud computer or a Local VM this machine runs.
-      const desktops = locals.map(({ botId, key }) => ({ owner: botId, boxId: key, state: "running" }));
-      return [...boats, ...desktops];
+      // Everything this computer runs for a bot: its own desktop, its browser, its phone.
+      const surfaces = own.map(({ botId, key, surface }) => ({
+        owner: botId, boxId: key, state: "running",
+        // A desktop has no surface of its own: cloud and Local VM nodes keep the original card.
+        ...(surface === "computer" ? {} : { surface }),
+      }));
+      return [...boats, ...surfaces];
     },
     capture: (machine, signal) => machine.boxId.startsWith("vm:")
       ? captureLocalVmThumbnail(machine.boxId.slice("vm:".length), signal)
-      : captureThumbnail(cfg, machine.boxId, signal),
+      : machine.surface === undefined && machine.boxId.startsWith("box_")
+        ? captureThumbnail(cfg, machine.boxId, signal)
+        : deps.captureOwnSurface(machine.boxId, signal),
     turnFrame: (boxId) => {
       const turn = latestTurnFrame(`computer:box:${boxId}`);
       return turn ? { data: turn.frame.png, mime: turn.frame.mime, at: turn.at } : undefined;
@@ -144,14 +156,35 @@ export function createComputerFramesRoutes(deps: ComputerFramesRouteDeps, frames
     // A machine with no Boat at all still has its own desktop captured here, but only while a turn is working.
     if (configured || store.bots.some((bot) => deps.botHasActiveTurn(bot.id))) await cache.watch();
     const have = parseHave(url.searchParams.get("have"));
-    const computers: MapComputer[] = mapComputers({
+    const nodes = mapComputers({
       bots: store.bots, teamComputers: teamComputers.list(),
       // A Local VM needs no provider: its machine is listed from this computer either way.
       machine: (owner) => cache.machine(owner), working,
-    }).map((computer) => {
-      const frame = cache.frame(computer.id);
+    });
+    const computers: MapComputer[] = nodes.map(({ frameKey, ...computer }) => {
+      const frame = cache.frame(frameKey);
       return frame ? { ...computer, frame: frameForCaller(frame, have.get(computer.id)) } : computer;
     });
+    // The other two surfaces a bot works on, and its conversation, appear while that turn is running.
+    for (const bot of store.bots) {
+      if (bot.hidden || !deps.botHasActiveTurn(bot.id)) continue;
+      for (const machine of cache.machinesOf(bot.id)) {
+        if (machine.surface === undefined) continue;
+        const frame = cache.frame(machine.boxId);
+        computers.push({
+          id: machine.boxId, kind: "bot", surface: machine.surface, name: bot.name, botIds: [bot.id],
+          state: mapComputerState(machine, true),
+          ...(frame ? { frame: frameForCaller(frame, have.get(machine.boxId)) } : {}),
+        });
+      }
+      const mirror = deps.conversationMirror(bot.id);
+      if (mirror) {
+        computers.push({
+          id: `talk:${bot.id}`, kind: "bot", surface: "conversation", name: bot.name, botIds: [bot.id],
+          state: "working", mirror,
+        });
+      }
+    }
     const payload: MapComputersPayload = {
       configured,
       available: cache.available(),

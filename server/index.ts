@@ -498,6 +498,7 @@ import { createPresetStore } from "./presets.ts"; import { createShareWiring } f
 import { OrgLibrary } from "./org-library.ts";
 import { newBotWorksOn, shouldMountLocalComputer } from "./local-routing.ts";
 import { autoLocalVmAttachable, type ContainerComputerStatus } from "./container-computer.ts";
+import { onDevice } from "./drivers/phone-proxy.ts";
 import { startStoppedPodmanMachine } from "./podman-machine.ts";
 import { keepTransient, lazyClaimFailedText, lazyClaimRetryText, reclaimAutoVm, settledWithin, startAutoVmClaim, withinBudget, type AutoVmClaimSlot, type AutoVmClaimTable } from "./auto-vm-claims.ts";
 import { CONTROL_ACT_WITHIN_MS, CONTROL_BUSY, CONTROL_HANDED_BACK, CONTROL_WAIT_MS, CONTROL_WAITED, controlRefusal, type ControlState } from "./control-client.ts";
@@ -12329,18 +12330,59 @@ ROUTES.push(createComputerRoutes({
     ...perBotLocalVmSeatProbe(runtime), remove: removePerBotLocalVm, keepBotId,
   }),
   managedBoatOwners, providerTransitionMessage, botHasActiveTurn, localVmLeaseKey: sharedVm.leaseKey, botComputerControlSnapshot: sharedVm.snapshot,
-  localVmMachines: async () => {
-    // Only a bot whose turn is working, and only a desktop this computer actually runs: the map shows live work.
-    const bots = store.bots.filter((bot) => botHasActiveTurn(bot.id));
-    if (bots.length === 0) return [];
-    const runtime = await containerRuntimeStatus();
-    if (!runtime.runtime || !runtime.daemonUp) return [];
-    const rows = await Promise.all(bots.map(async (bot) => {
-      const target = perBotLocalVmTarget(bot.id);
-      const status = await containerComputerStatus(undefined, undefined, target).catch(() => null);
-      return status?.container === "running" ? { botId: bot.id, key: `vm:${bot.id}` } : null;
-    }));
-    return rows.filter((row): row is { botId: string; key: string } => row !== null);
+  // The Team map shows what a bot is working on right now: its desktop, its browser, its phone, its conversation.
+  ownSurfaces: async () => {
+    const working = store.bots.filter((bot) => !bot.hidden && botHasActiveTurn(bot.id));
+    if (working.length === 0) return [];
+    const runtime = await containerRuntimeStatus().catch(() => null);
+    const rows: { botId: string; key: string; surface: "computer" | "browser" | "phone" }[] = [];
+    for (const bot of working) {
+      if (runtime?.runtime && runtime.daemonUp) {
+        const status = await containerComputerStatus(undefined, undefined, perBotLocalVmTarget(bot.id)).catch(() => null);
+        if (status?.container === "running") rows.push({ botId: bot.id, key: `vm:${bot.id}`, surface: "computer" });
+      }
+      const target = await botBrowserTarget(bot, bot.threadId).catch(() => null);
+      if (target && browserRuntime.working(target.session)) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
+      if (androidPhones.serialOf(bot.id)) rows.push({ botId: bot.id, key: `phone:${bot.id}`, surface: "phone" });
+    }
+    return rows;
+  },
+  captureOwnSurface: async (key: string) => {
+    const separator = key.indexOf(":");
+    const kind = key.slice(0, separator);
+    const botId = key.slice(separator + 1);
+    if (kind === "browser") {
+      const bot = store.bot(botId);
+      const target = bot ? await botBrowserTarget(bot, bot.threadId).catch(() => null) : null;
+      if (!target) throw new Error("this bot has no browser");
+      // Only what the bot's own turn already looked at: the map never commands the browser it is working in.
+      const frame = await browserRuntime.previewFrame<null>(target.session, async () => null, target.spec);
+      if (!frame || !("png" in frame) || !frame.png) throw new Error("the browser has no frame yet");
+      return { data: frame.png, mime: "format" in frame ? `image/${frame.format}` : "image/png" };
+    }
+    if (kind === "phone") {
+      const serial = androidPhones.serialOf(botId);
+      if (!serial) throw new Error("this bot has no phone");
+      const png = await onDevice(serial, ["exec-out", "screencap", "-p"], true);
+      return { data: Buffer.from(png).toString("base64"), mime: "image/png" };
+    }
+    throw new Error(`unknown surface ${kind}`);
+  },
+  conversationMirror: (botId: string) => {
+    const bot = store.bot(botId);
+    if (!bot) return null;
+    const messages = store.messagesFor(bot.threadId)
+      .filter((message) => message.kind === "text" || message.kind === "activity")
+      .slice(-4);
+    // The card is a thumbnail of the conversation, not the transcript: one trimmed line per message.
+    const lines = messages.map((message) => {
+      const text = (message.text ?? message.tool?.name ?? "").replace(/\s+/g, " ").trim();
+      if (!text) return "";
+      const clipped = text.length > 110 ? `${text.slice(0, 109)}…` : text;
+      return `${message.role === "user" ? "›" : "•"} ${clipped}`;
+    }).filter(Boolean);
+    if (lines.length === 0) return null;
+    return { at: messages[messages.length - 1]?.at ?? Date.now(), text: lines.join("\n") };
   },
   computerPreviewBot, computerPreviewSurface, claimTeamComputerLifecycle, claimBotComputerLifecycle,
   claimBoatInventoryRequest, claimManagedBoatMutation, claimManagedVpsMutation, cloudComputerUsed: owner => cloudComputerPower.used(owner), boatRecovery, cloudComputerOwner: botComputerControlKey,

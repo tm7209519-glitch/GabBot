@@ -95,6 +95,7 @@ export function createComputerFrames(options: ComputerFramesOptions) {
   const failures = new Map<string, { count: number; until: number }>();
   const inFlight = new Set<string>();
   const closing = new AbortController();
+  /** Keyed by frame key, so one bot may hold several: its desktop, its browser, its phone. */
   let machines = new Map<string, FrameMachine>();
   let listedAt = -Infinity;
   let listing: Promise<void> | null = null;
@@ -110,7 +111,7 @@ export function createComputerFrames(options: ComputerFramesOptions) {
         const listed = options.paused?.() ? null : await options.listMachines();
         available = listed !== null;
         if (listed) {
-          machines = new Map(listed.map((machine) => [machine.owner, machine]));
+          machines = new Map(listed.map((machine) => [machine.boxId, machine]));
           const boxes = new Set(listed.map((machine) => machine.boxId));
           for (const boxId of mapFrames.keys()) if (!boxes.has(boxId)) mapFrames.delete(boxId);
         }
@@ -199,9 +200,17 @@ export function createComputerFrames(options: ComputerFramesOptions) {
       if (listedAt === -Infinity) await refresh();
       else if (now() - listedAt >= inventoryMs) void refresh();
     },
-    machine: (owner: string): FrameMachine | undefined => machines.get(owner),
-    frame: (owner: string): MapFrame | undefined => {
-      const machine = machines.get(owner);
+    /** The bot's desktop machine: the one a map node's state comes from, never its browser or phone. */
+    machine: (owner: string): FrameMachine | undefined => {
+      for (const machine of machines.values()) if (machine.owner === owner && machine.surface === undefined) return machine;
+      return undefined;
+    },
+    /** Every surface this owner holds now. */
+    machinesOf: (owner: string): FrameMachine[] => [...machines.values()].filter((machine) => machine.owner === owner),
+    /** A frame by its key; an owner's name also finds its desktop, which is what a map node starts from. */
+    frame: (key: string): MapFrame | undefined => {
+      const machine = machines.get(key)
+        ?? [...machines.values()].find((candidate) => candidate.owner === key && candidate.surface === undefined);
       return machine ? newest(machine.boxId) : undefined;
     },
     available: () => available,
