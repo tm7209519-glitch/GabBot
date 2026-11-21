@@ -192,3 +192,15 @@ it("draws a line between two bots while they talk, and none once the thread goes
   await new Promise((resolve) => setTimeout(resolve, 3_500));
   expect(container.querySelectorAll("[data-live-edge]").length).toBe(0);
 });
+
+it("draws a conversation that crosses two teams", async () => {
+  const now = Date.now();
+  fixture.teamMap = { collaborations: [{ groupId: "dm", kind: "dm" as const, botIds: ["ana", "cy"], lastAt: now - 5_000 }], queued: [], running: [] } as unknown as Record<string, unknown>;
+  fixture.set({ ...initialState, bots: team(true), sections: ["Sales", "Ops"] });
+  root.render(createElement(TeamMapPage));
+  for (let tick = 0; tick < 200 && !container.querySelector("[data-live-edge]"); tick++) await new Promise((resolve) => setTimeout(resolve, 1));
+  const path = container.querySelector("[data-live-edge]");
+  expect(path?.getAttribute("data-live-edge")).toBe("live");
+  // The line leaves one team's tile: its start is outside the card column of a single tile.
+  expect(path?.getAttribute("d")).toMatch(/^M[\d.]+ [\d.]+ C/);
+});

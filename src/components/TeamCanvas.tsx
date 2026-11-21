@@ -153,15 +153,16 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
 }) {
   const { state } = useStore();
   const viewport = useRef<HTMLDivElement>(null);
-  // Where each bot's card sits inside its team tile, measured rather than recomputed: the two layouts differ.
+  // Where each bot's card sits in the canvas world, measured rather than recomputed: the two layouts differ, and a
+  // conversation may cross two teams.
   const cardEls = useRef(new Map<string, HTMLElement>());
   const [cardRects, setCardRects] = useState<Record<string, { x: number; y: number; w: number; h: number }>>({});
   useLayoutEffect(() => {
     const next: Record<string, { x: number; y: number; w: number; h: number }> = {};
     for (const [botId, element] of cardEls.current) {
-      const tile = element.closest<HTMLElement>("section[data-team-key]");
-      if (!tile) continue;
-      const outer = tile.getBoundingClientRect(), inner = element.getBoundingClientRect();
+      const world = element.closest<HTMLElement>("[data-canvas-world]");
+      if (!world) continue;
+      const outer = world.getBoundingClientRect(), inner = element.getBoundingClientRect();
       next[botId] = {
         x: (inner.left - outer.left) / view.scale,
         y: (inner.top - outer.top) / view.scale,
@@ -524,18 +525,6 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
             </details>}
           </header>
           {dropping && <div className="pointer-events-none absolute -top-7 left-2 z-30 max-w-[calc(100%-16px)] truncate rounded-md bg-accent px-2 py-1 text-[10px] text-white shadow-sm">{dropHint}</div>}
-          {liveEdges.length > 0 && (() => {
-            const here = new Set([...section.chiefs, ...section.members].map((bot) => bot.id));
-            const drawn = liveEdges.filter((edge) => here.has(edge.sourceBotId) && here.has(edge.targetBotId)
-              && cardRects[edge.sourceBotId] !== undefined && cardRects[edge.targetBotId] !== undefined);
-            if (drawn.length === 0) return null;
-            return <svg aria-hidden className="pointer-events-none absolute inset-0 overflow-visible" width={tile.width} height={tile.height}>
-              {drawn.map((edge) => <path key={`live-${edge.sourceBotId}-${edge.targetBotId}`} data-live-edge={edge.live ? "live" : "recent"}
-                d={liveEdgePath(cardRects[edge.sourceBotId]!, cardRects[edge.targetBotId]!)} fill="none" strokeLinecap="round"
-                strokeWidth={edge.live ? 2 : 1.25} strokeDasharray={edge.live ? "6 5" : "2 6"}
-                className={edge.live ? (edge.directed ? "animate-link-flow stroke-success/70" : "animate-link-flow stroke-accent/70") : "stroke-ink-secondary/25"} />)}
-            </svg>;
-          })()}
           {geometry ? <>
             <svg aria-hidden className="pointer-events-none absolute inset-0 overflow-visible" width={tile.width} height={tile.height}>
               {geometry.tree.map((line, lineIndex) => <path key={`tree-${lineIndex}`} d={polylinePath(line)} fill="none" strokeWidth={1.5} className="stroke-ink-secondary/25" />)}
@@ -567,6 +556,21 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
           </div>}
         </section>;
       })}
+      {liveEdges.length > 0 && (() => {
+        const drawn = liveEdges.flatMap((edge) => {
+          const from = cardRects[edge.sourceBotId], to = cardRects[edge.targetBotId];
+          return from && to ? [{ edge, from, to }] : [];
+        });
+        if (drawn.length === 0) return null;
+        const width = Math.max(1, ...tiles.map((tile) => tile.x + tile.width));
+        const height = Math.max(1, ...tiles.map((tile) => tile.y + tile.height));
+        return <svg aria-hidden className="pointer-events-none absolute left-0 top-0 overflow-visible" width={width} height={height}>
+          {drawn.map(({ edge, from, to }) => <path key={`live-${edge.sourceBotId}-${edge.targetBotId}`}
+            data-live-edge={edge.live ? "live" : "recent"} d={liveEdgePath(from, to)} fill="none" strokeLinecap="round"
+            strokeWidth={edge.live ? 2 : 1.25} strokeDasharray={edge.live ? "6 5" : "2 6"}
+            className={edge.live ? (edge.directed ? "animate-link-flow stroke-success/70" : "animate-link-flow stroke-accent/70") : "stroke-ink-secondary/25"} />)}
+        </svg>;
+      })()}
     </div>
     {dragged && <div className="pointer-events-none absolute z-40 rounded-xl border border-accent/40 bg-card px-4 py-3 text-[13px] shadow-lg" style={{ left: dragged.point.x + 16, top: dragged.point.y + 16 }}>
       <span className="flex items-center gap-2"><BotAvatar bot={dragged.bot} size={24} animated={false} />{dragged.bot.name}</span>
