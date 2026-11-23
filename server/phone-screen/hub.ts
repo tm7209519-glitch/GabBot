@@ -30,6 +30,9 @@ export type PhoneScreenHub = {
   videoSize(serial: string): { width: number; height: number } | undefined;
   /** Sends a watching viewer's input to the phone. The caller decides who may send it. */
   input(serial: string, viewer: PhoneViewer, input: PhoneInput): void;
+  /** Writes a control message this module did not build — a lane with its own report encoder. False when the phone
+   *  has no session open. */
+  sendRaw(serial: string, message: Buffer): boolean;
   /** Lifts every finger a viewer has down on a phone. */
   liftAll(): void;
   /** Closes every viewer and settles once scrcpy has stopped on every phone. Nothing can be watched afterwards. */
@@ -205,6 +208,12 @@ export function createPhoneScreenHub(deps: PhoneScreenHubDeps): PhoneScreenHub {
     },
     liftAll() {
       for (const phone of phones.values()) for (const watching of phone.viewers.values()) lift(phone, watching);
+    },
+    sendRaw(serial, message) {
+      const phone = phones.get(serial);
+      if (!phone?.session || phone.ended) return false;
+      phone.session.send(message);
+      return true;
     },
     async closeAll() {
       stopped = true;

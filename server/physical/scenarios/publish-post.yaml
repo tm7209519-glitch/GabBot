@@ -1,0 +1,19 @@
+# A transaction session: three actions at most, and the person confirms the one that matters.
+#
+# The tier is what makes this safe: `tx` caps the session at 12 actions, forbids tapping the same control twice running,
+# and marks the transaction action for a confirmation before it runs. A scenario cannot opt out of that.
+app: TARGET_PACKAGE
+scenario: publish_post
+tier: tx
+backend: scrcpy
+perception: L1
+adb_policy: accept
+steps:
+  - {kind: dwell, ms: [3000, 6000]}
+  - {kind: tap, target: compose}
+  - {kind: wait, ms: [4000, 9000]}
+  - {kind: tap, target: publish}
+limits:
+  actions_per_session: [3, 6]
+  session_minutes: [2, 6]
+  rest_minutes: [120, 360]

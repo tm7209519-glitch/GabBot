@@ -25,7 +25,7 @@ vi.mock("./DesktopCapabilities", async (importOriginal) => ({
 vi.mock("@/lib/interface-mode", () => ({ useAdvancedMode: () => true, setAdvancedMode: () => {} }));
 vi.mock("@/lib/use-owner-or-admin", () => ({ useOwnerOrAdmin: () => true }));
 vi.mock("./CloudScreenPreview", () => ({ CloudScreenPreview: () => null }));
-const androidPanel = vi.hoisted(() => ({ props: undefined as { status: AndroidDeviceStatus; serverPhones?: boolean } | undefined }));
+const androidPanel = vi.hoisted(() => ({ props: undefined as { status: AndroidDeviceStatus; botId?: string; serverPhones?: boolean } | undefined }));
 vi.mock("./AndroidDevicePanel", async (importOriginal) => ({
   ...await importOriginal<typeof import("./AndroidDevicePanel")>(),
   AndroidDevicePanel: (props: NonNullable<typeof androidPanel.props>) => {
@@ -217,7 +217,7 @@ describe("Computer panel Android tab", () => {
     expect(asked()).toEqual(["/api/usb-phones"]);
     expect(bridge.status).not.toHaveBeenCalled();
     expect(selectedTab()).toBe("Phone");
-    expect(androidPanel.props).toEqual({ status: { available: true, devices: [PHONE], scanned: true }, serverPhones: true });
+    expect(androidPanel.props).toEqual({ status: { available: true, devices: [PHONE], scanned: true }, botId: "scout", serverPhones: true });
   });
 
   it("keeps the stored Android view when the server's phone list fails, and leaves it once the server has no phone", async () => {
@@ -240,6 +240,6 @@ describe("Computer panel Android tab", () => {
 
     expect(asked()).toEqual([]);
     expect(bridge.status).toHaveBeenCalled();
-    expect(androidPanel.props).toEqual({ status: { available: true, devices: [PHONE], scanned: true }, serverPhones: false });
+    expect(androidPanel.props).toEqual({ status: { available: true, devices: [PHONE], scanned: true }, botId: "scout", serverPhones: false });
   });
 });

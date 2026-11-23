@@ -23,6 +23,8 @@ export interface PhoneStreamView {
 export interface PhoneStreamTarget {
   readonly serial: string;
   readonly canvas: HTMLCanvasElement;
+  /** Where this phone's stream answers; the bots' shared USB phone unless a real phone's lane is asked for. */
+  readonly basePath?: string;
 }
 
 /** Input reaches the phone only while it is held; the server drops the rest. */
@@ -36,8 +38,11 @@ export interface PhoneStreamClient {
   readonly stop: () => void;
 }
 
-export const phoneStreamUrl = (serial: string, location: Pick<Location, "protocol" | "host"> = window.location): string =>
-  `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/usb-phones/${encodeURIComponent(serial)}/stream`;
+export const phoneStreamUrl = (
+  serial: string,
+  location: Pick<Location, "protocol" | "host"> = window.location,
+  basePath = "/api/usb-phones",
+): string => `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${basePath}/${encodeURIComponent(serial)}/stream`;
 
 const PACKET = { config: 1, key: 2, delta: 3 } as const;
 const TEXT_LIMIT = 300;
@@ -159,7 +164,7 @@ export function createPhoneStreamClient(target: PhoneStreamTarget, onChange: (vi
   function open() {
     retryTimer = null;
     if (ended || socket || document.visibilityState !== "visible") return;
-    const ws = new WebSocket(phoneStreamUrl(target.serial));
+    const ws = new WebSocket(phoneStreamUrl(target.serial, window.location, target.basePath));
     ws.binaryType = "arraybuffer";
     socket = ws;
     ws.addEventListener("message", (event) => {

@@ -636,3 +636,28 @@ export type AndroidDeviceInput =
     }
   | { type: "key"; key: string; width?: number; height?: number }
   | { type: "text"; text: string; width?: number; height?: number };
+
+/** A real phone on this computer, beside the bot's own container: on a cable, or paired over the network. */
+export type PhysicalPhone = {
+  serial: string;
+  link: "usb" | "wifi";
+  label?: string;
+  address?: string;
+  state: "device" | "unauthorized" | "offline" | "unknown";
+  model: string;
+  android?: string;
+  /** The one bot this phone belongs to; a second binding is refused. */
+  boundBotId?: string;
+  /** Flagged by the observation layer: it takes no more input until someone clears it. */
+  suspended?: boolean;
+  /** When this computer first drove it: a channel younger than the cooldown is not ready for a valuable account. */
+  firstUsedAt?: string;
+};
+
+export type PhysicalPhonesAnswer = {
+  /** False when adb itself is missing or broken, so an empty list means "cannot see" rather than "none plugged in". */
+  available: boolean;
+  reasonCode?: "adb-unavailable" | "adb-failed";
+  message?: string;
+  phones: PhysicalPhone[];
+};

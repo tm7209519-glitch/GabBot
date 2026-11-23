@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { Box, Loader2, Power, ShieldCheck, Smartphone, Usb } from "lucide-react";
+import { Box, Loader2, Power, Smartphone } from "lucide-react";
 import { usePageVisible } from "@/lib/page-visible";
 import { t } from "@/lib/i18n";
 import { api, ApiError } from "@/state/api";
+import { cn } from "@/lib/cn";
 import { ANDROID_KEY_NAMES, AndroidNavButtons, fittedUnitPoint, type UnitPoint } from "./android-device-parts";
 import { PhoneScreenPanel } from "./PhoneScreenPanel";
-import { Select } from "./Select";
+import { PhysicalPhoneSection, label, usePhysicalPhones } from "./PhysicalPhoneSection";
 import type { AndroidDeviceInput, AndroidDeviceStatus, AndroidUsbDevice } from "@/types/ogb";
 
 const EMPTY_STATUS: AndroidDeviceStatus = { available: false, devices: [] };
+const PHONES = "/api/physical-phones";
 
 export type AndroidUsbDevicesStatus = AndroidDeviceStatus & {
   /** A check has finished, successfully or not; read `reasonCode` before trusting an empty list. */
@@ -23,6 +25,10 @@ type AndroidChannel = {
   frame(serial: string): Promise<string>;
   input(serial: string, payload: AndroidDeviceInput): Promise<void>;
   start(): Promise<void>;
+  /** Stops the container. Its disk is kept, so the next start is the same phone. */
+  stop(): Promise<void>;
+  /** Deletes the container: the phone's apps and sign-ins go with it. */
+  remove(): Promise<void>;
 };
 
 async function httpJson(path: string, init?: RequestInit): Promise<unknown> {
@@ -58,9 +64,15 @@ export function androidChannel(botId?: string): AndroidChannel | null {
       status: () => bridge.status(),
       frame: async (serial) => (await bridge.frame(serial)).dataUrl,
       input: (serial, payload) => bridge.input(serial, payload),
-      // The desktop shell reaches the phone directly: there is no container for it to start.
+      // The desktop shell reaches the phone directly: there is no container for it to start or delete.
       start: async () => {
         throw new Error("Only a browser on this computer can start a phone");
+      },
+      remove: async () => {
+        throw new Error("Only a browser on this computer can delete a phone");
+      },
+      stop: async () => {
+        throw new Error("Only a browser on this computer can stop a phone");
       },
     };
     return cachedChannel;
@@ -70,6 +82,12 @@ export function androidChannel(botId?: string): AndroidChannel | null {
     status: async () => (await httpJson(`${base}/status`)) as AndroidDeviceStatus,
     start: async () => {
       await httpJson(`${base}/start`, { method: "POST" });
+    },
+    remove: async () => {
+      await httpJson(`${base}/remove`, { method: "POST" });
+    },
+    stop: async () => {
+      await httpJson(`${base}/stop`, { method: "POST" });
     },
     frame: async (serial) => {
       const response = await fetch(`${base}/frame/${encodeURIComponent(serial)}`, { cache: "no-store" });
@@ -162,7 +180,9 @@ function deviceLabel(device: AndroidUsbDevice) {
   return device.model === "Android device" ? device.serial : device.model;
 }
 
+
 export function AndroidDevicePanel({ status, botId, serverPhones = false }: { status: AndroidDeviceStatus; botId?: string; serverPhones?: boolean }) {
+  const physical = usePhysicalPhones();
   const channel = androidChannel(botId);
   const pageVisible = usePageVisible();
   const authorized = status.devices.filter((device) => device.state === "device");
@@ -179,6 +199,8 @@ export function AndroidDevicePanel({ status, botId, serverPhones = false }: { st
     timer: null,
   });
   const selected = status.devices.find((device) => device.serial === serial) ?? status.devices[0];
+  /** Which phone the screen shows: the bot's own container (null) or a real phone on a cable. */
+  const [chosen, setChosen] = useState<string | null>(null);
   const selectedSerial = selected?.serial;
   const selectedState = selected?.state;
   /** This phone is a container on this computer, not a handset on a cable: it is offline until someone starts it,
@@ -252,6 +274,23 @@ export function AndroidDevicePanel({ status, botId, serverPhones = false }: { st
     });
   };
 
+  /** Stops the container and keeps its disk: the next start is the same phone, apps and all. */
+  const stopPhone = () => {
+    if (!channel) return;
+    setStarting(true);
+    setError(null);
+    void channel.stop()
+      // The status hook re-reads every two seconds, so the panel settles on its own: a full reload would throw away
+      // scroll position and every other panel's state for no gain.
+      .then(() => {
+        setStarting(false);
+        setFrame(null);
+      })
+      .catch((cause) => {
+        setStarting(false);
+        setError(cause instanceof Error ? cause.message : String(cause));
+      });
+  };
   const unitPoint = (
     event: React.PointerEvent<HTMLDivElement>,
     clampToPhone = false,
@@ -303,42 +342,60 @@ export function AndroidDevicePanel({ status, botId, serverPhones = false }: { st
     }, 80);
   };
 
-  if (!selected) return null;
-  const ready = selected.state === "device";
+  const ready = Boolean(selected && selected.state === "device");
+  const realPhones = physical.phones;
+  const real = realPhones.find((phone) => phone.serial === chosen) ?? null;
+
+  // The same three keys reach whichever phone is on screen: a container answers over its own channel, a real phone over
+  // `input keyevent`, because a key has no path to shape.
+  const press = (key: "back" | "home" | "recent") => {
+    if (!real) {
+      send({ type: "key", key });
+      return;
+    }
+    void api(`${PHONES}/${encodeURIComponent(real.serial)}/key`, { method: "POST", body: JSON.stringify({ name: key }) })
+      .catch((problem: unknown) => setError(problem instanceof Error ? problem.message : String(problem)));
+  };
 
   return (
     <div className="space-y-3 pb-5">
-      <div className="rounded-xl bg-card p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 text-[15px] font-medium text-ink">
-              <Smartphone size={16} className={ready ? "text-success" : "text-ink-secondary"} /> {deviceLabel(selected)}
-            </div>
-            <div className="mt-1 text-[12px] leading-relaxed text-ink-secondary">
-              {ownPhone ? t("computer.android.ownPhoneSubtitle") : t(serverPhones ? "computer.android.serverSubtitle" : "computer.android.usbSubtitle")}
-            </div>
-          </div>
-          <span className="flex shrink-0 items-center gap-1 text-[11px] text-success">
-            {ownPhone ? <Box size={12} /> : <ShieldCheck size={12} />}
-            {t(ownPhone ? "computer.android.onThisComputer" : "computer.android.usb")}
-          </span>
-        </div>
-        {status.devices.length > 1 && (
-          <Select
-            value={selected.serial}
-            onChange={(event) => setSerial(event.target.value)}
-            className="mt-3 w-full"
+      <div className="mb-1.5 mt-2 flex items-center justify-between gap-2 text-[13px]">
+        <span className="flex min-w-0 items-center gap-2 font-medium text-ink">
+          {real ? <Smartphone size={15} className="text-success" /> : <Box size={15} className="text-accent" />}
+          <span className="truncate">{real ? label(real) : selected ? deviceLabel(selected) : t("computer.android.ownPhoneTitle")}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-ink-secondary">
+          <span className={`size-1.5 rounded-full ${(real ? real.state === "device" : ready) ? "bg-success" : "bg-ink-secondary/40"}`} />
+          {real
+            ? [real.state === "device" ? t("computer.android.physical.ready") : real.state, real.android ? `Android ${real.android}` : ""].filter(Boolean).join(" · ")
+            : ownPhone ? t("computer.android.onThisComputer") : t("computer.android.usb")}
+        </span>
+        {ownPhone && ready && !real && (
+          <button
+            type="button"
+            onClick={stopPhone}
+            disabled={starting}
+            className="shrink-0 rounded-lg bg-control px-2.5 py-1 text-[11px] text-ink-secondary hover:text-ink disabled:opacity-50"
           >
-            {status.devices.map((device) => (
-              <option key={device.serial} value={device.serial}>
-                {deviceLabel(device)} · {device.state}
-              </option>
-            ))}
-          </Select>
+            {t("computer.android.stopPhone")}
+          </button>
         )}
       </div>
 
-      {!ready ? (
+      {real ? (
+        real.state === "device" ? (
+          <>
+            <PhoneScreenPanel key={real.serial} serial={real.serial} name={label(real)} basePath={PHONES} />
+            <div className="grid grid-cols-3 gap-2">
+              <AndroidNavButtons onKey={press} />
+            </div>
+          </>
+        ) : (
+          <div className="rounded-xl border border-warning/25 bg-warning/10 p-4 text-[12px] leading-relaxed text-warning">
+            {real.state === "unauthorized" ? t("computer.android.unauthorized") : t("computer.android.badState", { state: real.state })}
+          </div>
+        )
+      ) : !ready ? (
         <div className="rounded-xl border border-warning/25 bg-warning/10 p-4 text-[12px] leading-relaxed text-warning">
           {selected.state === "unauthorized" ? (
             t("computer.android.unauthorized")
@@ -359,6 +416,13 @@ export function AndroidDevicePanel({ status, botId, serverPhones = false }: { st
                 {t(starting ? "computer.android.startingPhone" : "computer.android.startPhone")}
               </button>
               {starting && <div className="text-ink-secondary">{t("computer.android.startPhoneWait")}</div>}
+            </div>
+          ) : ownPhone && selected.state === "offline" ? (
+            // `offline` means both "still booting" and "cannot be reached", and adb does not tell them apart. Say the
+            // likely thing first and keep the check that fixes the other case underneath.
+            <div className="space-y-1.5">
+              <div>{t("computer.android.phoneBooting")}</div>
+              <div className="text-[11px]">{t("computer.android.offlineHint")}</div>
             </div>
           ) : (
             t(ownPhone ? "computer.android.phoneBooting" : "computer.android.badState", { state: selected.state })
@@ -425,7 +489,7 @@ export function AndroidDevicePanel({ status, botId, serverPhones = false }: { st
             )}
           </div>
           <div className="grid grid-cols-3 gap-2">
-            <AndroidNavButtons onKey={(key) => send({ type: "key", key })} />
+            <AndroidNavButtons onKey={press} />
           </div>
           <div className="text-center text-[11px] leading-relaxed text-ink-secondary">
             {t("computer.android.hint")}
@@ -439,46 +503,78 @@ export function AndroidDevicePanel({ status, botId, serverPhones = false }: { st
         </div>
       )}
 
-      {ownPhone ? (
-        <div className="rounded-xl bg-card p-4">
-          <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
-            <Box size={15} className="text-accent" /> {t("computer.android.ownPhoneTitle")}
+      {/* Which phone the screen shows. Cards, not a dropdown: the list grows as phones are plugged in, and a card can
+          carry the state the screen is showing. */}
+      <div className="pt-1 text-[13px] text-ink-secondary">{t("computer.android.phones")}</div>
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => setChosen(null)}
+          className={cn(
+            "flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors",
+            real ? "border-transparent bg-card hover:bg-raised-hover" : "border-accent/60 bg-card",
+          )}
+        >
+          <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-ink">
+            <Box size={13} className="text-accent" />
+            <span className="truncate">{ownPhone ? "ReDroid" : selected ? deviceLabel(selected) : t("computer.android.ownPhoneTitle")}</span>
+          </span>
+          <span className="text-[11px] text-ink-secondary">
+            {ready ? t("computer.android.physical.ready") : selected?.state ?? t("computer.android.phoneStopped")}
+          </span>
+        </button>
+        {realPhones.map((phone) => (
+          <button
+            key={phone.serial}
+            type="button"
+            onClick={() => setChosen(phone.serial)}
+            className={cn(
+              "flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors",
+              real?.serial === phone.serial ? "border-accent/60 bg-card" : "border-transparent bg-card hover:bg-raised-hover",
+            )}
+          >
+            <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-ink">
+              <Smartphone size={13} className={phone.state === "device" ? "text-success" : "text-ink-secondary"} />
+              <span className="truncate">{label(phone)}</span>
+            </span>
+            <span className="text-[11px] text-ink-secondary">
+              {[phone.state === "device" ? t("computer.android.physical.ready") : phone.state, phone.android ? `Android ${phone.android}` : ""].filter(Boolean).join(" · ")}
+            </span>
+            {phone.boundBotId === botId && <span className="text-[10px] text-success">{t("computer.android.physical.boundHere")}</span>}
+          </button>
+        ))}
+      </div>
+
+      {!ownPhone && (
+        <details className="rounded-xl bg-card px-4 py-2.5">
+          <summary className="cursor-pointer text-[11px] text-ink-secondary">{t("computer.android.setupTitle")}</summary>
+          <div className="mt-2">
+            <ol className="list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-ink-secondary">
+              <li>{t("computer.android.step1")}</li>
+              <li>
+                {t("computer.android.step2").split(/(\{buildNumber\}|\{usbDebugging\})/).map((part, index) =>
+                  part === "{buildNumber}" || part === "{usbDebugging}"
+                    ? <span key={index} className="text-ink">{t(part === "{buildNumber}" ? "computer.android.buildNumber" : "computer.android.usbDebugging")}</span>
+                    : part,
+                )}
+              </li>
+              <li>
+                {t("computer.android.step3a")}{" "}
+                <span className="text-ink">{t("computer.android.allowUsbDebugging")}</span>{" "}
+                {t("computer.android.step3b")}
+              </li>
+            </ol>
+            <div className="mt-2 text-[11px] leading-relaxed text-ink-secondary">{t("computer.android.agentNote")}</div>
           </div>
-          <div className="mt-2 text-[12px] leading-relaxed text-ink-secondary">
-            {t("computer.android.ownPhoneNote")}
-          </div>
-          <div className="mt-2 rounded-lg bg-inset px-3 py-2 text-[11px] leading-relaxed text-ink-secondary">
-            {t("computer.android.harnessNote")}
-          </div>
-        </div>
-      ) : (
-        <div className="rounded-xl bg-card p-4">
-          <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
-            <Usb size={15} className="text-accent" /> {t("computer.android.setupTitle")}
-          </div>
-          <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-ink-secondary">
-            <li>{t("computer.android.step1")}</li>
-            <li>
-              {t("computer.android.step2").split(/(\{buildNumber\}|\{usbDebugging\})/).map((part, index) =>
-                part === "{buildNumber}" || part === "{usbDebugging}"
-                  ? <span key={index} className="text-ink">{t(part === "{buildNumber}" ? "computer.android.buildNumber" : "computer.android.usbDebugging")}</span>
-                  : part,
-              )}
-            </li>
-            <li>
-              {t("computer.android.step3a")}{" "}
-              <span className="text-ink">{t("computer.android.allowUsbDebugging")}</span>{" "}
-              {t("computer.android.step3b")}
-            </li>
-          </ol>
-          <div className="mt-2 text-[11px] leading-relaxed text-ink-secondary">
-            {t("computer.android.agentNote")}
-          </div>
-          <div className="mt-2 rounded-lg bg-inset px-3 py-2 text-[11px] leading-relaxed text-ink-secondary">
-            {t("computer.android.harnessNote")}
-          </div>
-        </div>
+        </details>
       )}
+
+      <details className="rounded-xl bg-card px-4 py-2.5">
+        <summary className="cursor-pointer text-[11px] text-ink-secondary">{t("computer.android.physical.manage")}</summary>
+        <div className="mt-2">
+          <PhysicalPhoneSection botId={botId} status={physical} onChanged={physical.refresh} />
+        </div>
+      </details>
     </div>
   );
 }

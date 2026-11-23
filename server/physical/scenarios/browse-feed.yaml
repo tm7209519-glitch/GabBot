@@ -1,0 +1,17 @@
+# A content session: look at a feed, scroll, sometimes go back, rarely like something.
+# Copy this file per target. `tier` decides how much of a hurry the session is in (server/physical/scenario.ts).
+app: TARGET_PACKAGE
+scenario: browse_feed
+tier: content            # content | social | tx
+backend: scrcpy          # scrcpy | uhid
+perception: L1           # L0 | L1 | L2 | L3 | L4
+adb_policy: accept       # accept | hardware_only
+steps:
+  - {kind: dwell, ms: [1800, 3200]}
+  - {kind: scroll, ratio: [0.43, 0.67], repeat: [3, 8]}
+  - {kind: rollback, p: 0.22}
+  - {kind: tap, target: like_button, p: 0.35}
+limits:
+  actions_per_session: [40, 90]
+  session_minutes: [6, 18]
+  rest_minutes: [40, 180]

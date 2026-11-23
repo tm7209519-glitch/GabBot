@@ -9,7 +9,7 @@ type Press = { pointerId: number; x: number; y: number; moveFrame: number | null
 
 const CONNECTING: PhoneStreamView = { status: { kind: "connecting" }, frame: null, held: false };
 
-export function PhoneScreenPanel({ serial, name }: { serial: string; name: string }) {
+export function PhoneScreenPanel({ serial, name, basePath }: { serial: string; name: string; basePath?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const clientRef = useRef<PhoneStreamClient | null>(null);
   const viewRef = useRef(CONNECTING);
@@ -22,7 +22,7 @@ export function PhoneScreenPanel({ serial, name }: { serial: string; name: strin
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const client = createPhoneStreamClient({ serial, canvas }, (next) => {
+    const client = createPhoneStreamClient({ serial, canvas, basePath }, (next) => {
       viewRef.current = next;
       setView(next);
     });
@@ -31,7 +31,7 @@ export function PhoneScreenPanel({ serial, name }: { serial: string; name: strin
       clientRef.current = null;
       client.stop();
     };
-  }, [serial, attempt]);
+  }, [serial, attempt, basePath]);
 
   const drives = (shown: PhoneStreamView) => shown.held && shown.status.kind === "live";
   const driver = () => (drives(viewRef.current) ? clientRef.current : null);

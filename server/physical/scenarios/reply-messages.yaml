@@ -1,0 +1,18 @@
+# A social session: read a little, reply once, wait. The tier itself caps the action budget and puts an 8 second floor
+# under the gap between actions, so this file only has to describe what happens.
+app: TARGET_PACKAGE
+scenario: reply_to_messages
+tier: social
+backend: scrcpy
+perception: L1
+adb_policy: accept
+steps:
+  - {kind: dwell, ms: [1200, 2400]}
+  - {kind: scroll, ratio: [0.3, 0.5], repeat: [1, 3]}
+  - {kind: tap, target: conversation, p: 0.6}
+  - {kind: wait, ms: [6000, 14000]}
+  - {kind: tap, target: composer, p: 0.8}
+limits:
+  actions_per_session: [8, 20]
+  session_minutes: [3, 8]
+  rest_minutes: [60, 240]
