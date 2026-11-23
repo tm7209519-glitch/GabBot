@@ -242,7 +242,7 @@ export function ComputerPanel({
   const [vpsStatus, setVpsStatus] = useState<VpsComputerStatus | null>(null);
   const [localFrame, setLocalFrame] = useState<string | null>(null);
   const [pending, setPending] = useState<
-    "join" | "sleep" | "provision" | "vps-replace" | "vm-start" | "vm-create" | "vm-recreate" | "vm-delete" | null
+    "join" | "sleep" | "provision" | "vps-replace" | "vm-start" | "vm-stop" | "vm-create" | "vm-recreate" | "vm-delete" | null
   >(null);
   const [controlPending, setControlPending] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -962,7 +962,7 @@ export function ComputerPanel({
       .finally(() => setPending(null));
   };
 
-  const runVmAction = async (action: "vm-start" | "vm-create" | "vm-recreate" | "vm-delete") => {
+  const runVmAction = async (action: "vm-start" | "vm-stop" | "vm-create" | "vm-recreate" | "vm-delete") => {
     if (
       (action === "vm-recreate" || action === "vm-delete") &&
       !window.confirm(
@@ -979,6 +979,12 @@ export function ComputerPanel({
     setVmOccupants(null);
     vmReadinessAttempts.current = 0;
     try {
+      if (action === "vm-stop") {
+        await api(`/api/bots/${bot.id}/local-computer/stop`, { method: "POST", body: "{}", signal: controller.signal });
+        setVmStatus((current) => current ? { ...current, container: "stopped", ready: false, desktopReady: false } : current);
+        setPhase("vm-unavailable");
+        return;
+      }
       if (action === "vm-recreate" || action === "vm-delete") {
         await api(`/api/bots/${bot.id}/local-computer/remove`, {
           method: "POST",
@@ -1663,14 +1669,14 @@ export function ComputerPanel({
         )}
         {advanced && canManageVm && phase === "vm" && vmStatus?.mode === "per-bot" && (
           <button
-            onClick={() => void runVmAction("vm-delete")}
-            disabled={pending !== null || profileBot.busy}
-            className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-danger/30 py-2 text-[13px] text-danger hover:bg-danger/10 disabled:opacity-50"
-            title={profileBot.busy ? t("computer.deleteVmBlocked") : t("computer.deleteVmTitle", { name: bot.name })}
-          >
-            {pending === "vm-delete" ? <Loader2 size={14} className="animate-spin" /> : <Power size={14} />}
-            {t("computer.deleteVm")}
-          </button>
+  onClick={() => void runVmAction("vm-stop")}
+  disabled={pending !== null}
+  className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-control py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50"
+  title={t("computer.stopVmTitle", { name: bot.name })}
+>
+  {pending === "vm-stop" ? <Loader2 size={14} className="animate-spin" /> : <Power size={14} />}
+  {t("computer.stopVm")}
+</button>
         )}
         {!advanced && (cloudPreviewReady || phase === "vm") && (
           <div className="mt-3 flex flex-wrap gap-2" data-testid="computer-actions">
