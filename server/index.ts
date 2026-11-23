@@ -1,4 +1,7 @@
 // Import first: it reads a Cloud home's secrets off the launcher's pipe before any module can start a process.
+import { onDevice } from "./drivers/phone-proxy.ts";
+import { operatingBrowser, operatingPhone, turnToolNames } from "./surface-tools.ts";
+import { perBotLocalVmOccupants, reclaimStalePerBotLocalVms } from "./local-vm-seats.ts";
 import { createAndroidRoutes } from "./routes/android.ts";
 import { createAndroidInstances } from "./android-instances.ts";
 import { BOOT_CLOUD_SECRETS } from "./cloud-secrets-boot.ts";
@@ -429,7 +432,7 @@ import { askToUseYourComputer, cancelYourComputerAsks, claimWithYourComputerCons
 import { createComputerAsksHost } from "./host/computer-asks-host.ts";
 import { discoverExistingPerBotLocalVms, localVmInventoryEntry } from "./local-vm-inventory.ts";
 import { createLocalVmUpdater, LOCAL_VM_UPDATING_PROBLEM, recoverLocalVms, VPS_OUTDATED_HINT, vpsDesktopOutdated, withoutHostWhileUpdating } from "./desktop-updates.ts";
-import { keepInstalledAppsBeforeRemove } from "./local-vm-profiles.ts";
+import { keepFirefoxProfileBeforeRemove, keepInstalledAppsBeforeRemove } from "./local-vm-profiles.ts";
 import { localVmStopReason, recordLocalVmIdleStop } from "./local-vm-stop-reason.ts";
 import { ComputerIdleTimer } from "./computer-idle.ts";
 import { CLOUD_COMPUTER_DID_NOT_START, CLOUD_COMPUTER_START_BUDGET_MS, CLOUD_COMPUTER_STARTING, createCloudComputerPower, type CloudComputerReadyHooks } from "./host/cloud-computer-power.ts"; import { usedByAnotherBot } from "./host/cloud-computer-users.ts"; import { ownCloudComputer, resetBotCloudComputer } from "./host/cloud-computer-reset.ts"; import { createCloudComputerResetAsks, noOwnCloudComputer } from "./host/cloud-computer-reset-asks.ts";
@@ -1358,6 +1361,27 @@ const attributeUsage = createUsageAttribution({ section: (botId) => store.bot(bo
 /** A ReDroid container per bot, started on demand: two bots never share one phone. Declared before the MCP host
  *  because every bot's phone driver is told its own serial when that bot's servers are mounted. */
 const androidPhones = createAndroidInstances();
+function perBotLocalVmSeatProbe(runtime: Runtime) {
+  return {
+    bots: store.bots,
+    runtime,
+    status: (target: LocalVmTarget) => containerComputerStatus(undefined, undefined, target),
+    inUse: (target: LocalVmTarget) => Boolean(localVmLeaseFor(target).current(localVmOwnerBusy))
+      || localVmActiveThreads.has(target.key)
+      || localVmLifecycleBusy.has(target.key),
+  };
+}
+
+/** A seat is only worth taking back if the desktop keeps what its bot would miss: sign-ins, and installed apps when configured. */
+async function removePerBotLocalVm(target: LocalVmTarget) {
+  const before = await containerComputerStatus(undefined, undefined, target);
+  const stop = () => containerComputerAction("stop", undefined, undefined, target);
+  await keepFirefoxProfileBeforeRemove(target, before, stop);
+  if (localVmPreservesInstalledApps(cfg)) await keepInstalledAppsBeforeRemove(target, { ...before, container: "stopped" }, stop);
+  localVmIdleFor(target).cancel();
+  return containerComputerAction("remove", undefined, undefined, target, localVmResources(cfg));
+}
+
 const providerAuthSessions = new ProviderAuthSessions({ signedIn: (instanceId) => limitTakeover.signedIn(instanceId) }); const mcpServersHost = createMcpServersHost({ phoneEnv: (botId) => ({ PH_ANDROID_SERIAL: sharedPhysicalPhones().serialFor(botId) ?? androidPhones.serialOf(botId), PH_ANDROID_START_URL: `http://127.0.0.1:${PORT}/api/bots/${encodeURIComponent(botId)}/android/start`, PH_ANDROID_GESTURE_URL: `http://127.0.0.1:${PORT}/api/physical-gesture/${encodeURIComponent(botId)}` }), dataDir: DATA_DIR, cfg: () => cfg, personMcp: () => teamConnections.personMcp(), botsPath: () => brokerPath(botBox), moveGrants: (bot, move) => moveSavedGrants(store, bot, move), persist: persistMcpServers, bots: () => store.bots, policy: (servers) => managedPolicy.filterMcp(servers), tell: (text, about) => notify(buildNoticeNotification(about, store.bot(about.id)?.threadId ?? "", text)), startsServers: (botId) => { const bot = store.bot(botId); return Boolean(bot && registry.get(bot.modelSelection.instanceId)?.adapter.capabilities.customMcp === true); }, boxed: () => botBox.enabled(), keys: mcpKeys, forgetSignIn: (name) => mcpOAuth.forget(name) });
 const mcpOAuth = new McpOAuthManager({
   file: join(DATA_DIR, "mcp-oauth.json"),
@@ -12275,6 +12299,69 @@ ROUTES.push(createComputerRoutes({
   localVmModeChangeBusy: { get: () => localVmModeChangeBusy },
   localVmOwnerBusy, localVmIdleMs, localVmLeaseFor, localVmIdleFor, localVmTargetForBot, localVmTargetForStatus,
   localVmPayload, localVmInventoryPayload, existingPerBotLocalVmCount, teamComputersPayload, teamComputerInUse,
+  perBotLocalVmOccupants: (runtime) => perBotLocalVmOccupants(perBotLocalVmSeatProbe(runtime)),
+  reclaimStalePerBotLocalVms: (runtime, keepBotId) => reclaimStalePerBotLocalVms({
+    ...perBotLocalVmSeatProbe(runtime), remove: removePerBotLocalVm, keepBotId,
+  }),
+  // The Team map shows what a bot is working on right now: its desktop, its browser, its phone, its conversation.
+  ownSurfaces: async () => {
+    const working = store.bots.filter((bot) => !bot.hidden && botHasActiveTurn(bot.id));
+    if (working.length === 0) return [];
+    const runtime = await containerRuntimeStatus().catch(() => null);
+    const rows: { botId: string; key: string; surface: "computer" | "browser" | "phone" }[] = [];
+    for (const bot of working) {
+      if (runtime?.runtime && runtime.daemonUp) {
+        const status = await containerComputerStatus(undefined, undefined, perBotLocalVmTarget(bot.id)).catch(() => null);
+        if (status?.container === "running") rows.push({ botId: bot.id, key: `vm:${bot.id}`, surface: "computer" });
+      }
+      // A surface counts while this turn is working on it, which the turn's own tool calls say.
+      const tools = turnToolNames(store.messagesFor(bot.threadId));
+      if (operatingBrowser(tools)) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
+      if (operatingPhone(tools) && androidPhones.serialOf(bot.id)) {
+        const phone = await androidPhones.state(bot.id).catch(() => null);
+        if (phone?.ready) rows.push({ botId: bot.id, key: `phone:${bot.id}`, surface: "phone" });
+      }
+    }
+    return rows;
+  },
+  captureOwnSurface: async (key: string) => {
+    const separator = key.indexOf(":");
+    const kind = key.slice(0, separator);
+    const botId = key.slice(separator + 1);
+    if (kind === "browser") {
+      const bot = store.bot(botId);
+      const target = bot ? await botBrowserTarget(bot, bot.threadId).catch(() => null) : null;
+      if (!target) throw new Error("this bot has no browser");
+      // What the turn already looked at when it has one, else a relayed capture: both stay inside the browser lane.
+      const frame = await browserRuntime.previewFrame<{ png: string; format?: "jpeg" }>(
+        target.session, () => relayFrame(target.spec, target.session), target.spec);
+      if (!frame?.png) throw new Error("the browser has no frame yet");
+      return { data: frame.png, mime: frame.format === "jpeg" ? "image/jpeg" : "image/png" };
+    }
+    if (kind === "phone") {
+      const serial = androidPhones.serialOf(botId);
+      if (!serial) throw new Error("this bot has no phone");
+      const png = await onDevice(serial, ["exec-out", "screencap", "-p"], true);
+      return { data: Buffer.from(png).toString("base64"), mime: "image/png" };
+    }
+    throw new Error(`unknown surface ${kind}`);
+  },
+  conversationMirror: (botId: string) => {
+    const bot = store.bot(botId);
+    if (!bot) return null;
+    const messages = store.messagesFor(bot.threadId)
+      .filter((message) => message.kind === "text" || message.kind === "activity")
+      .slice(-4);
+    // The card is a thumbnail of the conversation, not the transcript: one trimmed line per message.
+    const lines = messages.map((message) => {
+      const text = (message.text ?? message.tool?.name ?? "").replace(/\s+/g, " ").trim();
+      if (!text) return "";
+      const clipped = text.length > 110 ? `${text.slice(0, 109)}…` : text;
+      return `${message.role === "user" ? "›" : "•"} ${clipped}`;
+    }).filter(Boolean);
+    if (lines.length === 0) return null;
+    return { at: messages[messages.length - 1]?.at ?? Date.now(), text: lines.join("\n") };
+  },
   managedBoatOwners, providerTransitionMessage, botHasActiveTurn, localVmLeaseKey: sharedVm.leaseKey, botComputerControlSnapshot: sharedVm.snapshot,
   computerPreviewBot, computerPreviewSurface, claimTeamComputerLifecycle, claimBotComputerLifecycle,
   claimBoatInventoryRequest, claimManagedBoatMutation, claimManagedVpsMutation, cloudComputerUsed: owner => cloudComputerPower.used(owner), boatRecovery, cloudComputerOwner: botComputerControlKey,

@@ -974,6 +974,8 @@ export async function containerComputerFrame(
   runner: CommandRunner = sh,
   platform: NodeJS.Platform = process.platform,
   target: LocalVmTarget = SHARED_LOCAL_VM_TARGET,
+  /** Caps the long edge in pixels: the Team map asks for a thumbnail instead of a full desk. */
+  maxImageDimension?: number,
 ): Promise<{ png: string; format: "png" | "jpeg" }> {
   const cacheable = runner === sh && platform === process.platform;
   const now = Date.now();
@@ -994,7 +996,7 @@ export async function containerComputerFrame(
       cuaExecArgs([
         "call",
         "get_desktop_state",
-        "{}",
+        JSON.stringify(maxImageDimension ? { max_image_dimension: maxImageDimension } : {}),
         "--socket",
         CUA_SOCKET,
         "--screenshot-out-file",
