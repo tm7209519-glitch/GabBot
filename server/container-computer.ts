@@ -603,7 +603,18 @@ export async function containerComputerStatus(
       const expected = `cua-driver ${CUA_DRIVER_VERSION}`;
       const version = await runner(status.runtime, cuaExecArgs(["--version"], { container: target.containerName }), 30_000);
       if (version.stdout.trim() !== expected) throw new Error(`expected ${expected}`);
-      await runner(status.runtime, cuaExecArgs(["status", "--socket", CUA_SOCKET], { container: target.containerName }), 30_000);
+      // supervisord starts the driver, but its socket appears a few seconds later. A fresh container always loses
+      // this race to a single probe, so wait for the socket instead of declaring the desktop broken.
+      let listening = false;
+      for (let attempt = 0; attempt < 15 && !listening; attempt += 1) {
+        try {
+          await runner(status.runtime, cuaExecArgs(["status", "--socket", CUA_SOCKET], { container: target.containerName }), 30_000);
+          listening = true;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+        }
+      }
+      if (!listening) throw new Error("Cua Driver did not start listening");
       const health = await runner(
         status.runtime,
         cuaExecArgs(["call", "health_report", "{}", "--socket", CUA_SOCKET], { container: target.containerName }),
@@ -641,7 +652,7 @@ export async function containerComputerStatus(
       }
       status.desktopReady = true;
     } catch (error) {
-      status.desktop_error = error instanceof Error ? error.message.slice(0, 320) : null;
+      status.desktop_error = error instanceof Error ? error.message.slice(0, 2000) : null;
       try {
         const errorLog = await runner(
           status.runtime,
