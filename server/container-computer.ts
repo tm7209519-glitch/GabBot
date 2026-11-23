@@ -457,17 +457,20 @@ export function cuaExecArgs(
 ): string[] {
   return [
     "exec",
-    ...(options.interactive ? ["-i"] : []),
+    // The driver answers only while stdin stays open; without -i it prints nothing and exits 0.
+    "-i",
     "-u",
     "cua",
     "-e",
     "HOME=/home/cua",
     "-e",
-    `DISPLAY=${DISPLAY}`,
+    `DISPLAY=${process.env.CUA_DISPLAY ?? ":1"}`,
     "-e",
     "CUA_DRIVER_INSTALL_CHANNEL=python_package",
     "-e",
     "CUA_DRIVER_RS_TELEMETRY_ENABLED=0",
+    "-e",
+    "CUA_DRIVER_NO_UPDATE_CHECK=1",
     options.container ?? CONTAINER,
     CUA_EXECUTABLE,
     ...args,
@@ -571,7 +574,7 @@ export async function containerComputerStatus(
       status.persistence = dockerWorkspaceMountIsSafe(
         detail?.Mounts,
         platform,
-        target.workspaceDir,
+        dockerPath(target.workspaceDir),
         status.runtime,
       ) ? "durable" : "unsafe";
       status.security = (
@@ -594,11 +597,13 @@ export async function containerComputerStatus(
     status.security === "hardened" &&
     status.persistence === "durable";
   if (canProbe) {
+    // A probe that ran before the daemon was up must not decide this one: clear the last verdict first.
+    status.desktop_error = null;
     try {
       const expected = `cua-driver ${CUA_DRIVER_VERSION}`;
-      const version = await runner(status.runtime, cuaExecArgs(["--version"], { container: target.containerName }), 8000);
+      const version = await runner(status.runtime, cuaExecArgs(["--version"], { container: target.containerName }), 30_000);
       if (version.stdout.trim() !== expected) throw new Error(`expected ${expected}`);
-      await runner(status.runtime, cuaExecArgs(["status", "--socket", CUA_SOCKET], { container: target.containerName }), 8000);
+      await runner(status.runtime, cuaExecArgs(["status", "--socket", CUA_SOCKET], { container: target.containerName }), 30_000);
       const health = await runner(
         status.runtime,
         cuaExecArgs(["call", "health_report", "{}", "--socket", CUA_SOCKET], { container: target.containerName }),
@@ -628,7 +633,7 @@ export async function containerComputerStatus(
       );
       const captured = await runner(
         status.runtime,
-        ["exec", target.containerName, "base64", "-w0", readinessShot],
+        ["exec", "-i", target.containerName, "base64", "-w0", readinessShot],
         20_000,
       );
       if (!wholeScreenshot(Buffer.from(captured.stdout.trim(), "base64")).ok) {
@@ -640,12 +645,13 @@ export async function containerComputerStatus(
       try {
         const errorLog = await runner(
           status.runtime,
-          ["exec", target.containerName, "tail", "-n", "4", "/var/log/supervisor/cua-driver.error.log"],
+          ["exec", "-i", target.containerName, "tail", "-n", "4", "/var/log/supervisor/cua-driver.error.log"],
           4000,
         );
-        status.desktop_error =
-          errorLog.stdout.replace(/\s+/g, " ").trim().slice(0, 320) ||
-          status.desktop_error;
+        // Append, never replace: the driver's log is mostly routine chatter, and overwriting the real reason with it
+        // hid a genuine probe failure behind an "update available" notice.
+        const logTail = errorLog.stdout.replace(/\s+/g, " ").trim().slice(0, 200);
+        if (logTail) status.desktop_error = `${status.desktop_error} | driver log: ${logTail}`;
       } catch {
       }
     }
@@ -808,8 +814,8 @@ export function containerRunArgs(
   common.push(
     "--mount",
     runtime === "podman"
-      ? `type=bind,source=${target.workspaceDir},target=${VM_WORKSPACE_GUEST},relabel=private`
-      : `type=bind,source=${target.workspaceDir},target=${VM_WORKSPACE_GUEST}`,
+      ? `type=bind,source=${dockerPath(target.workspaceDir)},target=${VM_WORKSPACE_GUEST},relabel=private`
+      : `type=bind,source=${dockerPath(target.workspaceDir)},target=${VM_WORKSPACE_GUEST}`,
     "-e",
     `VNC_PW=${password}`,
     "-p",
@@ -837,6 +843,17 @@ async function ensureVmWorkspace(platform: NodeJS.Platform, target: LocalVmTarge
 
 function baseImagePullArgs(runtime: Runtime): string[] {
   return runtime === "container" ? ["image", "pull", BASE_IMAGE] : ["pull", BASE_IMAGE];
+}
+
+/** A bind mount path the engine can actually resolve.
+ *
+ *  When docker runs inside WSL (`DOCKER_HOST` points at it), a Windows path means nothing to that daemon — it needs the
+ *  `/mnt/<drive>/` form. Docker Desktop's own engine takes the Windows path as-is, so this only rewrites when the daemon
+ *  is reached over TCP. */
+function dockerPath(path: string): string {
+  if (!process.env.DOCKER_HOST) return path;
+  const match = /^([A-Za-z]):[\\/](.*)$/.exec(path);
+  return match ? `/mnt/${match[1]!.toLowerCase()}/${match[2]!.replace(/\\/g, "/")}` : path;
 }
 
 async function prepareManagedImage(runtime: Runtime, runner: CommandRunner): Promise<void> {
@@ -946,8 +963,6 @@ export async function containerComputerFrame(
   runner: CommandRunner = sh,
   platform: NodeJS.Platform = process.platform,
   target: LocalVmTarget = SHARED_LOCAL_VM_TARGET,
-  /** Caps the long edge in pixels: the Team map asks for a thumbnail instead of a full desktop. */
-  maxImageDimension?: number,
 ): Promise<{ png: string; format: "png" | "jpeg" }> {
   const cacheable = runner === sh && platform === process.platform;
   const now = Date.now();
@@ -968,7 +983,7 @@ export async function containerComputerFrame(
       cuaExecArgs([
         "call",
         "get_desktop_state",
-        JSON.stringify(maxImageDimension ? { max_image_dimension: maxImageDimension } : {}),
+        "{}",
         "--socket",
         CUA_SOCKET,
         "--screenshot-out-file",
@@ -978,7 +993,7 @@ export async function containerComputerFrame(
     );
     const { stdout } = await runner(
       status.runtime,
-      ["exec", target.containerName, "base64", "-w0", screenshot],
+      ["exec", "-i", target.containerName, "base64", "-w0", screenshot],
       30_000,
     );
     const data = stdout.trim();
