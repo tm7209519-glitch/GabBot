@@ -54,6 +54,8 @@ export interface AndroidInstance {
   network: string;
   /** Pinned when the bot first asks for a phone, so the serial never depends on what is running. */
   ip: string;
+  /** Published on the WSL loopback; Windows reaches it through WSL's localhost forward. */
+  port: number;
   serial: string;
 }
 
@@ -79,8 +81,19 @@ export function containerFor(botId: string): string {
   return `omb-android-${createHash("sha256").update(botId).digest("hex").slice(0, 16)}`;
 }
 
+/** The loopback port a container's adbd is published on.
+ *
+ *  WSL2 hands out a fresh internal subnet on every start, and a pinned container address is only reachable while that
+ *  subnet happens to contain it. A published port goes through WSL's localhost forward instead, which does not care
+ *  what the subnet is. Derived from the address so it is as stable as the address itself. */
+export const portFor = (ip: string): number => {
+  const octets = ip.split(".").map(Number);
+  return 15_555 + ((((octets[2] ?? 0) * 253) + (octets[3] ?? 0)) % 900);
+};
+
 export function androidInstanceFor(botId: string, ip: string, network = DEFAULT_ANDROID_NETWORK): AndroidInstance {
-  return { botId, container: containerFor(botId), network, ip, serial: `${ip}:${ANDROID_ADB_PORT}` };
+  const port = portFor(ip);
+  return { botId, container: containerFor(botId), network, ip, port, serial: `127.0.0.1:${port}` };
 }
 
 export type AndroidIpRegistry = Record<string, string>;
@@ -165,6 +178,7 @@ export function createCommand(instance: AndroidInstance, image = DEFAULT_ANDROID
     "-v", "/dev/binderfs:/dev/binderfs",
     "--network", quote(instance.network),
     "--ip", quote(instance.ip),
+    "--publish", quote(`${instance.port}:${ANDROID_ADB_PORT}`),
     quote(image),
     "androidboot.redroid_width=720",
     "androidboot.redroid_height=1280",
