@@ -14,7 +14,8 @@ const fixture = vi.hoisted(() => {
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     computers: [] as MapComputer[],
     computersAnswer: true,
-    teamMap: { collaborations: [], queued: [], running: [] } as unknown as Record<string, unknown>,
+    teamMap: { collaborations: [], queued: [], running: [] } as object,
+
   };
 });
 
@@ -73,6 +74,7 @@ beforeEach(() => {
   const stored = new Map([["omb-team-canvas:fixture", JSON.stringify({ Ops: { x: 900, y: 60 } })]]);
   vi.stubGlobal("localStorage", { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value) });
   fixture.computersAnswer = true;
+  fixture.teamMap = { collaborations: [], queued: [], running: [] };
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -203,4 +205,23 @@ it("draws a conversation that crosses two teams", async () => {
   expect(path?.getAttribute("data-live-edge")).toBe("live");
   // The line leaves one team's tile: its start is outside the card column of a single tile.
   expect(path?.getAttribute("d")).toMatch(/^M[\d.]+ [\d.]+ C/);
+});
+
+it("draws a line between bots that hand work to each other, labelled with what the hand-off is doing", async () => {
+  fixture.computers = [];
+  fixture.teamMap = {
+    collaborations: [{ groupId: "group", botIds: ["ana", "ben"], lastAt: 1 }],
+    queued: [],
+    running: [{ sourceBotId: "chief", targetBotId: "cy", threadId: "thread-cy" }],
+  };
+  fixture.set({ ...initialState, bots: team(false), sections: ["Sales", "Ops"] });
+  root.render(createElement(TeamMapPage));
+  await watch(200, []);
+  const world = container.querySelector("[data-canvas-world]")!;
+  const lines = [...world.querySelectorAll<SVGPathElement>("[data-handoff-line]")];
+  expect(lines.map((line) => line.dataset.state)).toEqual(["running", "connected"]);
+  expect(lines.every((line) => /^M [\d.]+ [\d.]+ C /.test(line.getAttribute("d") ?? ""))).toBe(true);
+  expect([...world.querySelectorAll("[data-handoff-label]")].map((label) => label.textContent)).toEqual(["Running"]);
+  expect(world.querySelectorAll("[data-handoff-arrow]")).toHaveLength(1);
+
 });
