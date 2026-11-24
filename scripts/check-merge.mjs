@@ -23,8 +23,9 @@ const checks = [
   ["src/components/ComputerPanel.tsx", 'runVmAction("vm-stop")', "私有桌面的按钮变回了删除"],
   ["server/request-auth.ts", "physical-phones", "真机镜像的升级请求会被鉴权拒掉"],
   ["server/routes/table.ts", "physicalPhoneRoutes", "真机管理接口没进路由表"],
-  ["server/index.ts", "ownSurfaces:", "团队地图看不到机器人的桌面/浏览器/手机"],
-  ["server/index.ts", "conversationMirror:", "团队地图看不到机器人的会话缩略"],
+  ["server/team-map-surfaces.ts", "ownSurfaces", "团队地图看不到机器人的桌面/浏览器/手机"],
+  ["server/team-map-surfaces.ts", "conversationMirror", "团队地图看不到机器人的会话缩略"],
+  ["server/index.ts", "createTeamMapSurfaces(", "surface 模块没接上，团队地图只剩每台电脑一张卡"],
   ["server/routes/computers.ts", "ownSurfaces", "团队地图的 surface 契约没了"],
 ];
 

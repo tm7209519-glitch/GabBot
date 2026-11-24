@@ -1,9 +1,9 @@
 // Import first: it reads a Cloud home's secrets off the launcher's pipe before any module can start a process.
 import { onDevice } from "./drivers/phone-proxy.ts";
-import { operatingBrowser, operatingPhone, turnToolNames } from "./surface-tools.ts";
 import { perBotLocalVmOccupants, reclaimStalePerBotLocalVms } from "./local-vm-seats.ts";
 import { createAndroidRoutes } from "./routes/android.ts";
 import { createPhoneLanes } from "./phone-wiring.ts";
+import { createTeamMapSurfaces } from "./team-map-surfaces.ts";
 import { BOOT_CLOUD_SECRETS } from "./cloud-secrets-boot.ts";
 import { startFailureText } from "./start-failure-text.ts";
 import { reserveGmailDrafts } from "./gmail-draft-policy.ts";
@@ -12290,6 +12290,18 @@ ROUTES.push(createMcpServerRoutes({
   mcpServerResponse, savedCustomDomain, appCatalog: chatAppsMcp, config: mcpConfig, lender: sessionLendingPrincipal, connectionHealth, ownsVault: () => !CLOUD_TEAM && !HOSTED_WORKSPACE, place: (server, auth) => lentMcp.place(server, { principal: sessionLendingPrincipal(auth), ...(auth.kind === "session" ? { session: auth.session.id } : {}), newest: true }) }));
 ROUTES.push(createSetupImportRoutes({ local: DESKTOP_MANAGED && !CLOUD_HOME && !HOSTED_WORKSPACE, cfg, mcpPolicyRefusal, persistMcpServers: persistAnnouncedMcpServers,
   mcpConfigBusy: mcpConfig.busy, store }));
+// The Team map asks these three for what a bot is showing right now.
+const teamMapSurfaces = createTeamMapSurfaces({
+  bots: () => store.bots,
+  bot: (botId) => store.bot(botId),
+  messages: (threadId) => store.messagesFor(threadId),
+  botHasActiveTurn,
+  androidPhones,
+  botBrowserTarget: (bot, threadId) => botBrowserTarget(bot, threadId),
+  browserFrame: (target) => browserRuntime.previewFrame(target.session, () => relayFrame(target.spec as never, target.session), target.spec as never),
+  phoneShot: (serial) => onDevice(serial, ["exec-out", "screencap", "-p"], true),
+});
+
 ROUTES.push(createComputerRoutes({
   store, cfg, sessions, teamComputers, computerControl,
   routines: () => routines,
@@ -12305,64 +12317,7 @@ ROUTES.push(createComputerRoutes({
     ...perBotLocalVmSeatProbe(runtime), remove: removePerBotLocalVm, keepBotId,
   }),
   // The Team map shows what a bot is working on right now: its desktop, its browser, its phone, its conversation.
-  ownSurfaces: async () => {
-    const working = store.bots.filter((bot) => !bot.hidden && botHasActiveTurn(bot.id));
-    if (working.length === 0) return [];
-    const runtime = await containerRuntimeStatus().catch(() => null);
-    const rows: { botId: string; key: string; surface: "computer" | "browser" | "phone" }[] = [];
-    for (const bot of working) {
-      if (runtime?.runtime && runtime.daemonUp) {
-        const status = await containerComputerStatus(undefined, undefined, perBotLocalVmTarget(bot.id)).catch(() => null);
-        if (status?.container === "running") rows.push({ botId: bot.id, key: `vm:${bot.id}`, surface: "computer" });
-      }
-      // A surface counts while this turn is working on it, which the turn's own tool calls say.
-      const tools = turnToolNames(store.messagesFor(bot.threadId));
-      if (operatingBrowser(tools)) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
-      if (operatingPhone(tools) && androidPhones.serialOf(bot.id)) {
-        const phone = await androidPhones.state(bot.id).catch(() => null);
-        if (phone?.ready) rows.push({ botId: bot.id, key: `phone:${bot.id}`, surface: "phone" });
-      }
-    }
-    return rows;
-  },
-  captureOwnSurface: async (key: string) => {
-    const separator = key.indexOf(":");
-    const kind = key.slice(0, separator);
-    const botId = key.slice(separator + 1);
-    if (kind === "browser") {
-      const bot = store.bot(botId);
-      const target = bot ? await botBrowserTarget(bot, bot.threadId).catch(() => null) : null;
-      if (!target) throw new Error("this bot has no browser");
-      // What the turn already looked at when it has one, else a relayed capture: both stay inside the browser lane.
-      const frame = await browserRuntime.previewFrame<{ png: string; format?: "jpeg" }>(
-        target.session, () => relayFrame(target.spec, target.session), target.spec);
-      if (!frame?.png) throw new Error("the browser has no frame yet");
-      return { data: frame.png, mime: frame.format === "jpeg" ? "image/jpeg" : "image/png" };
-    }
-    if (kind === "phone") {
-      const serial = androidPhones.serialOf(botId);
-      if (!serial) throw new Error("this bot has no phone");
-      const png = await onDevice(serial, ["exec-out", "screencap", "-p"], true);
-      return { data: Buffer.from(png).toString("base64"), mime: "image/png" };
-    }
-    throw new Error(`unknown surface ${kind}`);
-  },
-  conversationMirror: (botId: string) => {
-    const bot = store.bot(botId);
-    if (!bot) return null;
-    const messages = store.messagesFor(bot.threadId)
-      .filter((message) => message.kind === "text" || message.kind === "activity")
-      .slice(-4);
-    // The card is a thumbnail of the conversation, not the transcript: one trimmed line per message.
-    const lines = messages.map((message) => {
-      const text = (message.text ?? message.tool?.name ?? "").replace(/\s+/g, " ").trim();
-      if (!text) return "";
-      const clipped = text.length > 110 ? `${text.slice(0, 109)}…` : text;
-      return `${message.role === "user" ? "›" : "•"} ${clipped}`;
-    }).filter(Boolean);
-    if (lines.length === 0) return null;
-    return { at: messages[messages.length - 1]?.at ?? Date.now(), text: lines.join("\n") };
-  },
+  ...teamMapSurfaces,
   managedBoatOwners, providerTransitionMessage, botHasActiveTurn, localVmLeaseKey: sharedVm.leaseKey, botComputerControlSnapshot: sharedVm.snapshot,
   computerPreviewBot, computerPreviewSurface, claimTeamComputerLifecycle, claimBotComputerLifecycle,
   claimBoatInventoryRequest, claimManagedBoatMutation, claimManagedVpsMutation, cloudComputerUsed: owner => cloudComputerPower.used(owner), boatRecovery, cloudComputerOwner: botComputerControlKey,
