@@ -44,7 +44,7 @@ import { PIDS_LIMIT } from "./container-limits.ts";
 function runner(responses: Record<string, string | Error>) {
   const calls: string[] = [];
   const run: CommandRunner = async (command, args) => {
-    const key = [command, ...args].join(" ");
+    const key = [command, ...args.filter((arg) => arg !== "-i")].join(" ");
     calls.push(key);
     const response = responses[key];
     if (response instanceof Error || response === undefined) {
@@ -354,7 +354,9 @@ describe("containerRuntimeStatus probe of a hung runtime", () => {
   it("shares one info check between concurrent callers", async () => {
     let infos = 0;
     const run: CommandRunner = async (command, args) => {
-      const key = [command, ...args].join(" ");
+      // `docker exec -i` keeps stdin open so the driver answers at all; the flag is plumbing, not part of the
+      // command the fixtures describe.
+      const key = [command, ...args.filter((arg) => arg !== "-i")].join(" ");
       if (key === "/usr/bin/which docker") return { stdout: "/usr/local/bin/docker\n" };
       if (key !== dockerInfo) throw new Error("missing");
       infos += 1;

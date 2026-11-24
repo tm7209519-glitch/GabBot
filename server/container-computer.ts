@@ -469,8 +469,6 @@ export function cuaExecArgs(
     "CUA_DRIVER_INSTALL_CHANNEL=python_package",
     "-e",
     "CUA_DRIVER_RS_TELEMETRY_ENABLED=0",
-    "-e",
-    "CUA_DRIVER_NO_UPDATE_CHECK=1",
     options.container ?? CONTAINER,
     CUA_EXECUTABLE,
     ...args,
@@ -574,7 +572,7 @@ export async function containerComputerStatus(
       status.persistence = dockerWorkspaceMountIsSafe(
         detail?.Mounts,
         platform,
-        dockerPath(target.workspaceDir),
+        target.workspaceDir,
         status.runtime,
       ) ? "durable" : "unsafe";
       status.security = (
@@ -744,10 +742,15 @@ function dockerWorkspaceMountIsSafe(
   expectedWorkspace: string,
   runtime: Runtime = "docker",
 ): boolean {
-  const sourceMatches = sameWorkspaceSource(mounts?.[0]?.Source, platform, expectedWorkspace) ||
+  // Two shapes reach here: a daemon on the host reports the Windows path it was handed, while one inside WSL reports
+  // the /mnt/<drive>/ form. Accept either, or one of the two setups always looks broken.
+  const sourceMatches =
+    sameWorkspaceSource(mounts?.[0]?.Source, platform, expectedWorkspace) ||
+    sameWorkspaceSource(mounts?.[0]?.Source, platform, dockerPath(expectedWorkspace)) ||
     (runtime === "podman" &&
       platform === "win32" &&
-      samePodmanWindowsWorkspaceSource(mounts?.[0]?.Source, expectedWorkspace));
+      (samePodmanWindowsWorkspaceSource(mounts?.[0]?.Source, expectedWorkspace) ||
+        samePodmanWindowsWorkspaceSource(mounts?.[0]?.Source, dockerPath(expectedWorkspace))));
   return Boolean(
     mounts?.length === 1 &&
       mounts[0]?.Type === "bind" &&
