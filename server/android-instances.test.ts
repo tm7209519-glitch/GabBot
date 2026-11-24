@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as proxy from "./drivers/phone-proxy.ts";
 import {
-  ANDROID_ADB_PORT,
   ANDROID_NETWORK_SUBNET,
   DEFAULT_ANDROID_NETWORK,
   allocateIp,
@@ -89,7 +88,7 @@ describe("instance identity", () => {
     const instance = androidInstanceFor("bot-1", "172.31.0.2");
     expect(instance.container).toMatch(/^omb-android-[0-9a-f]{16}$/);
     expect(instance.network).toBe(DEFAULT_ANDROID_NETWORK);
-    expect(instance.serial).toBe(`172.31.0.2:${ANDROID_ADB_PORT}`);
+    expect(instance.serial).toBe("127.0.0.1:15557");
     // Same bot, same name — the digest is stable across processes.
     expect(containerFor("bot-1")).toBe(instance.container);
     expect(containerFor("bot-2")).not.toBe(instance.container);
@@ -171,7 +170,7 @@ describe("createAndroidInstances", () => {
     const time = clock();
     const { manager, calls } = launch(registryFile(), time);
     const serial = manager.serialOf("bot-1");
-    expect(serial).toMatch(/^172\.31\.\d+\.\d+:5555$/);
+    expect(serial).toMatch(/^127\.0\.0\.1:\d{5}$/);
     expect(manager.serialOf("bot-1")).toBe(serial);
     expect(manager.serialOf("bot-2")).not.toBe(serial);
     // Nothing was started: this is the value an MCP server is handed at startup.

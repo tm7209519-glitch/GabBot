@@ -15,7 +15,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const checks = [
   ["server/index.ts", "createAndroidRoutes(androidPhones)", "模拟机的路由没挂载，手机页签会整个消失"],
   ["server/index.ts", "physicalScreen.route", "真机镜像路由没挂载，真机画面出不来"],
-  ["server/index.ts", "PH_ANDROID_GESTURE_URL", "编舞通道的环境变量没了，助手会退回 adb shell input"],
+  ["server/phone-wiring.ts", "PH_ANDROID_GESTURE_URL", "编舞通道的环境变量没了，助手会退回 adb shell input"],
+  ["server/index.ts", "createPhoneLanes(", "手机接线没接上，模拟机和真机都不会工作"],
   ["server/android-instances.ts", "portFor", "模拟机回到用容器 IP 当序列号，WSL 网段一变就连不上"],
   ["server/container-computer.ts", "function dockerPath", "Windows 路径没转成 /mnt/c/，WSL 引擎会拒绝挂载"],
   ["server/container-computer.ts", '"exec", "-i"', "docker exec 少了 -i，输出永远是空的"],
