@@ -135,7 +135,10 @@ function MausAvatarComponent(props: MausAvatarProps, ref: React.Ref<MausAvatarHa
       />
     );
   }
-  const definition = engineBody(bodyId);
+  // `h` is this fork's own shape: the engine draws its built-in shapes from 100-unit paths, and this one only exists in
+  // the 200-unit catalog MASCOT_BODIES carries, so handing it to the engine produces an empty canvas. It stays on the
+  // carved path, which reads MASCOT_BODIES directly.
+  const definition = bodyId === "h" ? undefined : engineBody(bodyId);
   if (definition) {
     return (
       <ObjectAvatar
