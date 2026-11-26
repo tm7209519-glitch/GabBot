@@ -446,6 +446,7 @@ export function createComputerRoutes(deps: ComputerRouteDeps): RouteHandler {
           if (!(await containerComputerExists(before.runtime, target))) {
             const seats = await claimPerBotLocalVmSeat(before.runtime, bot.id);
             if (seats) return json(res, 409, seats);
+
           }
         }
         if (action === "remove") await keepSignInsBeforeRemove(target);

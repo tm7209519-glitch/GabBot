@@ -249,7 +249,7 @@ export function createAndroidInstances(deps: AndroidManagerDeps = {}) {
     if (!serial || !resolveAdb()) return false;
     try {
       const devices = await runAdb(["devices"], { timeoutMs: 6_000 });
-      return devices.toString("utf8").split(/\r?\n/).some((line) => line.startsWith(serial) && /\bdevice$/.test(line.trim()));
+      return devices.toString("utf8").split(/\r?\n/).some((line: string) => line.startsWith(serial) && /\bdevice$/.test(line.trim()));
     } catch {
       return false;
     }
