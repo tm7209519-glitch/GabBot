@@ -5,7 +5,7 @@ import { Switch } from "./SettingsPrimitives";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { waitForLocalVmReady } from "@/lib/local-vm-readiness";
-import { CalendarClock, ChevronRight, Columns2, Globe, Hand, Loader2, Maximize2, Monitor, Moon, Power, Settings, X } from "lucide-react";
+import { CalendarClock, ChevronLeft, ChevronRight, Columns2, Globe, Hand, LayoutGrid, Loader2, Maximize2, Monitor, Moon, Power, Settings, X } from "lucide-react";
 import { api, ApiError, currentTaskBot, useStore, type Bot, type ConfigStatus } from "@/state/store";
 import { setAdvancedMode, useAdvancedMode } from "@/lib/interface-mode";
 import { SIMPLE_ONLY } from "@/lib/simple-only";
@@ -26,6 +26,7 @@ import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { RoutinesSection } from "./bot-settings/RoutinesSection";
 import { routineRunLabel, routineRunTone } from "@/lib/routine-display";
 import { AndroidDevicePanel, useAndroidUsbDevices } from "./AndroidDevicePanel";
+import { useBotPhone } from "./PhysicalPhoneSection";
 import { BrowserPanel, type BrowserSignIn } from "./BrowserPanel";
 import { usePanelPage, type PanelPage } from "@/lib/page-open";
 const DataPanel = lazy(() => import("./data/DataPanel").then((module) => ({ default: module.DataPanel })));
@@ -41,16 +42,21 @@ import { MacLocalControl } from "./MacLocalControl"; import { WindowsLocalContro
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { busyBoatView, instanceSupportsLocalComputer, localComputerDisabledReason, localComputerSelectable, pageOnRemoteServer, persistedComputerSelectionMatches, isReadyBoatState, resolveBoatPanelAction, shouldPollCloudPreview, localVmOccupantsFrom, type LocalVmOccupant } from "@/lib/local-computer";
 
-import { moveBetweenTabs, PANEL_TABS, panelTabProps, scrollTabsWithWheel, TAB_PANEL_FOCUS, tabPanelProps, useAndroidTabFallback } from "./computer-panel-tabs";
+import { centerTab, moveBetweenTabs, PANEL_TABS, panelTabProps, scrollTabsWithWheel, TAB_PANEL_FOCUS, tabPanelProps, useAndroidTabFallback, useTabScroll } from "./computer-panel-tabs";
 import { releaseComputerPanelFocus, useComputerPanelEntry } from "@/lib/computer-panel-focus";
 import { PANEL_MIN_WIDTH, useComputerPanelResize } from "./computer-panel-resize";
 import {
   computerPanelTabs,
+  hasStoredPanelView,
+  isPanelToolTab,
+  panelToolIdOf,
   readComputerPanelView,
   resolveComputerPanelView,
   writeComputerPanelView,
-  type ComputerPanelView,
+  type PanelTab,
 } from "@/lib/computer-panel-view";
+import { loadPanelToolMeta, PanelToolTab, type PanelToolMeta } from "@/panel-tools/registry";
+import { PanelToolFullScreen, PanelToolFullScreenButton } from "./bot-panel/PanelToolFullScreen";
 import { approvalModeFor } from "../../shared/approval-mode";
 import { openPlaceAction, panelCloudRefusal, placeBlocked, placeFacts, placeHasIssue, placeViewFor, usePlaceSeat, worksOnSimpleLabel } from "@/lib/place-view";
 import type { PlaceActionId, PlaceFacts, PlaceView } from "../../shared/place-view";
@@ -254,14 +260,31 @@ export function ComputerPanel({
   const [occupantsBusy, setOccupantsBusy] = useState(false);
   const errorText = panelErrorText(error);
   const advanced = useAdvancedMode();
-  const [storedPanelView, setPanelView] = useState<ComputerPanelView>(() => readComputerPanelView(bot.id));
+  // One tab per bot, read when that bot's panel mounts: the panel is keyed by bot, so a switch starts here again.
+  // Seed from this bot's own tab. `useState` does not re-run when the bot changes, so an explicit PanelTab is used.
+  const [storedPanelView, setPanelView] = useState<PanelTab>(() => readComputerPanelView(bot.id));
   const requestedDataResult = state.dataResultFocus?.botId === bot.id ? state.dataResultFocus : undefined;
   const [dataRequest, setDataRequest] = useState<{ id: string; requestId: number }>();
   const androidServerPhones = usbPhoneTakeoverEnabled(state.config);
-  const androidStatus = useAndroidUsbDevices({ botId: bot.id, serverPhones: androidServerPhones });
-  const androidConnected = androidStatus.devices.length > 0;
-  const panelTabs = computerPanelTabs({ advanced, androidConnected });
-  const panelView = resolveComputerPanelView(storedPanelView, { advanced, androidConnected });
+  const androidStatus = useAndroidUsbDevices({ serverPhones: androidServerPhones });
+  // The tab is this bot's own: a bot the person assigned no phone gets none, even when a cable is plugged in.
+  const botPhone = useBotPhone(bot.id);
+  const androidConnected = Boolean(botPhone.serial) && androidStatus.devices.length > 0;
+  // 胡扯AI 定制：加载该 bot 开启的面板工具，注入屏幕面板的 tab。
+  const [panelToolMeta, setPanelToolMeta] = useState<PanelToolMeta[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void loadPanelToolMeta().then((tools) => { if (!cancelled) setPanelToolMeta(tools); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+  const enabledPanelToolIds = (profileBot.panelTools ?? []).filter((id) =>
+    panelToolMeta.some((tool) => tool.id === id));
+  const panelTabs = computerPanelTabs({ advanced, androidConnected }, enabledPanelToolIds);
+  const panelView = resolveComputerPanelView(storedPanelView, { advanced, androidConnected }, enabledPanelToolIds);
+  // 窄面板里 tab 会溢出：左右按钮 + 全屏。
+  const tabScroll = useTabScroll();
+  const [fullScreenTool, setFullScreenTool] = useState(false);
+  useEffect(() => { tabScroll.remeasure(); }, [enabledPanelToolIds.join(","), advanced, androidConnected, tabScroll.remeasure]);
   const panelRef = useComputerPanelEntry(profileBot.id, panelView);
   const browserAvailableHere = browserAvailable(state.config);
   const browserEnabled = builtInBrowserEnabled(state.config) && bot.browser !== false
@@ -300,7 +323,7 @@ export function ComputerPanel({
     (instance) => instance.instanceId === bot.modelSelection.instanceId,
   );
   const explicitPanelView = useRef(false);
-  const selectPanelView = (view: ComputerPanelView) => {
+  const selectPanelView = (view: PanelTab) => {
     explicitPanelView.current = true;
     setPanelView(view);
     writeComputerPanelView(bot.id, view);
@@ -311,11 +334,19 @@ export function ComputerPanel({
   const panelTargetKey = `${profileBot.id}:${profileBot.threadId}:${livePlace}:${profileBot.cloudBackend ?? "box"}`;
   useEffect(() => {
     const previous = previousPanelTarget.current;
-    if (previous === panelTargetKey && (explicitPanelView.current || !(bot.computer === "browser" && browserEnabled))) return;
-    if (previous !== panelTargetKey) explicitPanelView.current = false;
+    if (previous === panelTargetKey) return;
     previousPanelTarget.current = panelTargetKey;
-    setPanelView(bot.computer === "browser" && browserEnabled ? "browser"
-      : previous === null ? readComputerPanelView(bot.id) : "computer");
+    const base = bot.id;
+    if (previous === null || previous.split(":")[0] !== base) {
+      // A different bot: its own stored tab wins, and a bot that was never here takes the automatic tab.
+      const restored = hasStoredPanelView(bot.id) ? readComputerPanelView(bot.id) : null;
+      explicitPanelView.current = restored !== null;
+      setPanelView(restored ?? (bot.computer === "browser" && browserEnabled ? "browser" : "computer"));
+      return;
+    }
+    // The same bot changed place or thread: only its own browser setting may move the tab, and only until the person picks.
+    explicitPanelView.current = false;
+    setPanelView(bot.computer === "browser" && browserEnabled ? "browser" : "computer");
   }, [panelTargetKey, bot.id, bot.computer, browserEnabled]);
 
   useEffect(() => {
@@ -326,6 +357,17 @@ export function ComputerPanel({
     writeComputerPanelView(bot.id, "data");
     dispatch({ type: "dataResultFocusConsumed", requestId: requestedDataResult.requestId });
   }, [bot.id, dispatch, requestedDataResult]);
+
+  // The Team map's card names the tab it stands for: clicking "browser" lands on the browser, not on whatever the panel
+  // was last showing.
+  const requestedView = state.computerViewRequest?.botId === bot.id ? state.computerViewRequest : undefined;
+  useEffect(() => {
+    if (!requestedView || requestedView.consumed) return;
+    explicitPanelView.current = true;
+    setPanelView(requestedView.view);
+    writeComputerPanelView(bot.id, requestedView.view);
+    dispatch({ type: "computerViewConsumed", requestId: requestedView.requestId });
+  }, [bot.id, dispatch, requestedView]);
 
   const requestedSignIn = state.signInFocus?.botId === bot.id ? state.signInFocus : undefined;
   const [signInRequest, setSignInRequest] = useState<BrowserSignIn>();
@@ -362,7 +404,9 @@ export function ComputerPanel({
     };
   }, [bot.id]);
 
-  useAndroidTabFallback(bot.id, androidStatus, setPanelView);
+  // A list that was read and is fine, but names no phone for this bot: the tab is gone for a reason worth keeping.
+  const botHasNoPhone = botPhone.known && botPhone.serial === null;
+  useAndroidTabFallback(bot.id, androidStatus, setPanelView, botHasNoPhone);
   useEffect(() => {
     vmReadinessAttempts.current = 0;
   }, [bot.id, bot.computer]);
@@ -1213,9 +1257,10 @@ export function ComputerPanel({
     active ? "bg-raised text-ink shadow-sm" : "text-ink-secondary hover:text-ink",
   );
 
-  const chooseTab = (view: ComputerPanelView) => {
+  const chooseTab = (view: PanelTab, trigger?: HTMLElement) => {
     if (view === "browser") setError(null);
     selectPanelView(view);
+    if (trigger && tabScroll.ref.current) centerTab(tabScroll.ref.current, trigger);
   };
 
   const emptyState = {
@@ -1268,7 +1313,7 @@ export function ComputerPanel({
         className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-accent/40 focus-visible:bg-accent/60 max-md:hidden"
       />
       {/* ml-1.5 keeps the drag region clear of the resize handle: a later drag region in the DOM wins. */}
-      <div {...dragProps} className="@container/paneltabs ml-1.5 py-3 pl-2.5 pr-4">
+      <div {...dragProps} className="@container/paneltabs ml-1.5 px-2 py-3">
         <div className="relative flex min-h-7 items-center justify-center">
           {advanced && (
             <button
@@ -1283,19 +1328,56 @@ export function ComputerPanel({
               <Settings size={18} />
             </button>
           )}
-          <div className="mx-9 flex min-w-0 touch-pan-x gap-0.5 overflow-x-auto whitespace-nowrap rounded-full bg-inset p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-tour="computer-tabs" data-testid="computer-tabs" role="tablist" aria-label={t("computer.tabsAria")} onWheel={scrollTabsWithWheel} onKeyDown={(event) => moveBetweenTabs(event, panelTabs, chooseTab)}>
-            {panelTabs.map((view) => {
-              const { Icon, label, tour } = PANEL_TABS[view];
-              const live = !placeLive ? undefined
-                : view === "computer" && isComputerPlace(livePlace) ? "computer-tab-live"
-                : view === "browser" && livePlace === "browser" ? "browser-tab-live" : undefined;
-              return (
-                <button key={view} type="button" data-tour={tour} {...panelTabProps(view, view === panelView)} title={t(label)} onClick={() => chooseTab(view)} className={tabClass(view === panelView)}>
-                  <Icon size={13} /> {t(label)}
-                  {live && <span className="size-1.5 animate-pulse rounded-full bg-success" role="img" aria-label={t("place.live")} data-testid={live} />}
-                </button>
-              );
-            })}
+          <div className="mx-7 flex min-w-0 items-center gap-1">
+            {tabScroll.canScrollLeft && (
+              <button
+                type="button"
+                data-tab-scroll="left"
+                onClick={() => tabScroll.scrollByPage(-1)}
+                aria-label={t("computer.tabsScrollLeft")}
+                title={t("computer.tabsScrollLeft")}
+                className="flex size-7 shrink-0 items-center justify-center rounded-full bg-control text-ink-secondary hover:bg-raised-hover hover:text-ink"
+              >
+                <ChevronLeft size={16} />
+              </button>
+            )}
+            <div ref={tabScroll.ref} className="flex min-w-0 touch-pan-x gap-0.5 overflow-x-auto whitespace-nowrap rounded-full bg-inset p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-tour="computer-tabs" data-testid="computer-tabs" role="tablist" aria-label={t("computer.tabsAria")} onWheel={scrollTabsWithWheel} onKeyDown={(event) => moveBetweenTabs(event, panelTabs, chooseTab)}>
+              {panelTabs.map((view) => {
+                // 胡扯AI 定制：面板工具 tab（iframe 型）用自己的名字/图标，不读内置 PANEL_TABS。
+                if (isPanelToolTab(view)) {
+                  const toolId = panelToolIdOf(view);
+                  const tool = panelToolMeta.find((candidate) => candidate.id === toolId);
+                  const label = tool?.name ?? toolId;
+                  return (
+                    <button key={view} type="button" {...panelTabProps(view, view === panelView)} title={label} onClick={(event) => chooseTab(view, event.currentTarget)} className={tabClass(view === panelView)}>
+                      <LayoutGrid size={13} /> {label}
+                    </button>
+                  );
+                }
+                const { Icon, label, tour } = PANEL_TABS[view];
+                const live = !placeLive ? undefined
+                  : view === "computer" && isComputerPlace(livePlace) ? "computer-tab-live"
+                  : view === "browser" && livePlace === "browser" ? "browser-tab-live" : undefined;
+                return (
+                  <button key={view} type="button" data-tour={tour} {...panelTabProps(view, view === panelView)} title={t(label)} onClick={(event) => chooseTab(view, event.currentTarget)} className={tabClass(view === panelView)}>
+                    <Icon size={13} /> {t(label)}
+                    {live && <span className="size-1.5 animate-pulse rounded-full bg-success" role="img" aria-label={t("place.live")} data-testid={live} />}
+                  </button>
+                );
+              })}
+            </div>
+            {tabScroll.canScrollRight && (
+              <button
+                type="button"
+                data-tab-scroll="right"
+                onClick={() => tabScroll.scrollByPage(1)}
+                aria-label={t("computer.tabsScrollRight")}
+                title={t("computer.tabsScrollRight")}
+                className="flex size-7 shrink-0 items-center justify-center rounded-full bg-control text-ink-secondary hover:bg-raised-hover hover:text-ink"
+              >
+                <ChevronRight size={16} />
+              </button>
+            )}
           </div>
           <button
             data-computer-panel-close
@@ -1312,8 +1394,15 @@ export function ComputerPanel({
         </div>
       </div>
 
-      {panelView === "routines" ? (
-        <div {...tabPanelProps("routines")} className={cn("min-h-0 flex-1 overflow-y-auto px-4 pb-4", TAB_PANEL_FOCUS)}>
+      {isPanelToolTab(panelView) ? (
+        <div {...tabPanelProps(panelView)} className={cn("relative flex min-h-0 flex-1 flex-col", TAB_PANEL_FOCUS)}>
+          {!fullScreenTool && <PanelToolTab id={panelToolIdOf(panelView)} bot={profileBot} dispatch={dispatch} />}
+          <PanelToolFullScreenButton
+            name={panelToolMeta.find((tool) => tool.id === panelToolIdOf(panelView))?.name ?? panelToolIdOf(panelView)}
+            onClick={() => setFullScreenTool(true)}
+          />
+        </div>
+      ) : panelView === "routines" ? (        <div {...tabPanelProps("routines")} className={cn("min-h-0 flex-1 overflow-y-auto px-4 pb-4", TAB_PANEL_FOCUS)}>
           <RoutinesSection key={bot.id} bot={bot} routines={botRoutines} runs={state.routineRuns} defaultRunOn={cloudRoutineReady ? "cloud" : "maus"} />
         </div>
       ) : panelView === "browser" && browserEnabled ? (
@@ -1847,6 +1936,15 @@ export function ComputerPanel({
       )}
 
     </aside>
+    {fullScreenTool && isPanelToolTab(panelView) && (
+      <PanelToolFullScreen
+        id={panelToolIdOf(panelView)}
+        name={panelToolMeta.find((tool) => tool.id === panelToolIdOf(panelView))?.name ?? panelToolIdOf(panelView)}
+        bot={profileBot}
+        dispatch={dispatch}
+        onClose={() => setFullScreenTool(false)}
+      />
+    )}
     <LocalComputerAutoWarning
       open={localAutoWarningTarget !== null}
       onCancel={() => setLocalAutoWarningTarget(null)}

@@ -332,6 +332,7 @@ export interface Bot extends DefaultBotFields, Pick<WireBot, "mascotFaceColor" |
   cacheKeepWarm?: boolean | null;
   helperModel?: boolean; checkWork?: import("../../shared/check-work").CheckWork | null;
   mcpServers?: string[] | null;
+  panelTools?: string[];
   browserProfile?: string | null;
   visibility?: BotVisibility;
   installedPackage?: InstalledPackageMetadata;
@@ -471,7 +472,7 @@ export type AppSettingsSection = SettingsPageId
   | "engines" | "companion" | "remote" | "computer" | "logins" | "botAccess" | "activity" | "backups" | "workspaces"
   | "skills" | "import" | "updates" | "phone";
 export type SettingsPageId = "overview" | "devices" | "ai" | "bots" | "desktops" | "vault" | "usage" | "transfer" | "storage" | "data" | "people"
-  | "installations" | "account" | "plan" | "app" | "general" | "appearance" | "features";
+  | "installations" | "account" | "plan" | "app" | "general" | "appearance" | "features" | "panelTools" | "physicalPhones";
 
 export type BotSettingsSection =
   | "overview"
@@ -551,6 +552,12 @@ export interface AppState {
   dataSheets: Record<string, DataSheet>;
   dataTables: Record<string, DataTable[]>;
   dataResultFocus: { botId: string; id: string; requestId: number; consumed: boolean } | null;
+  /** 团队地图点某张卡要打开的标签：面板自己读它，再标记已消费。 */
+  computerViewRequest: { botId: string; view: import("@/lib/computer-panel-view").ComputerPanelView; requestId: number; consumed: boolean } | null;
+  /** 团队地图点「会话」卡：在右侧看这个助手的对话，而不是离开地图。 */
+  conversationPeek: string | null;
+  /** 哪些助手自己打开了「机器人的屏幕」：一个助手开关它，不影响别人的。 */
+  computerOpenBots: Record<string, true>;
   signInFocus: { botId: string; messageId: string; url: string; site: string; place: import("../../shared/wire").Surface; expand?: boolean; threadId?: string; requestId: number; consumed: boolean } | null;
   dataView: import("@/lib/composer-attachments").DataViewContext | null;
   focusMessage: { threadId: string; messageId: string; matchText?: string; nonce: number; consumed: boolean } | null;
@@ -734,7 +741,9 @@ export type Action =
   | { type: "revealThread"; threadId: string }
   | { type: "toggleSettings"; open?: boolean; section?: BotSettingsSection; botId?: string }
   | { type: "togglePlugins"; open?: boolean; surface?: "apps" | "mcp" }
-  | { type: "toggleComputer"; open?: boolean; botId?: string }
+  | { type: "toggleComputer"; open?: boolean; botId?: string; view?: import("@/lib/computer-panel-view").ComputerPanelView }
+  | { type: "computerViewConsumed"; requestId: number }
+  | { type: "peekConversation"; botId: string | null }
   | { type: "openDataResult"; botId: string; cardId: string }
   | { type: "dataResultFocusConsumed"; requestId: number }
   | { type: "openSignIn"; botId: string; messageId: string; url: string; site: string; place: import("../../shared/wire").Surface; expand?: boolean; threadId?: string }
@@ -859,6 +868,7 @@ function dismissOnboardingCard(state: AppState, botId: string): AppState {
 
 export const CLOUD_LINK_SETTINGS = { type: "toggleAppSettings", open: true, section: "cloudAccount", cloudLink: true } as const satisfies Action;
 
+/** Every bot's screen panel closed except the selected one — a bot's panel is its own, and only one side panel shows. */
 export function reducer(state: AppState, action: Action): AppState { return olderThanHeld(state, action) ? state : capHeldInBackground(reduceApp(state, action), action); }
 function reduceApp(state: AppState, action: Action): AppState {
   const [newChatState, newChatOnly] = reduceNewChat(state, action); if (newChatOnly) return newChatState; state = newChatState;
@@ -1059,6 +1069,8 @@ function reduceApp(state: AppState, action: Action): AppState {
               : state.unreadDivider,
             activeView: "chat",
             selectedId: action.id,
+            // The screen panel follows the bot being opened: B shows B's, whatever A had left open.
+            computerOpen: state.computerOpenBots[action.id] === true,
             forkPanel: null,
           },
           action.id,
@@ -1375,6 +1387,7 @@ function reduceApp(state: AppState, action: Action): AppState {
         ...state,
         selectedId,
         settingsOpen: open,
+        conversationPeek: open ? null : state.conversationPeek,
         activityOpen: open ? false : state.activityOpen,
         botSettingsSection: action.section ?? state.botSettingsSection,
         botSettingsExpandAccordion: open ? named || (freshOpen && state.botSettingsSectionStored) : false,
@@ -1389,7 +1402,7 @@ function reduceApp(state: AppState, action: Action): AppState {
         ...state,
         pluginsOpen: open,
         pluginsSurface: action.surface ?? state.pluginsSurface,
-        ...(open ? { settingsOpen: false, appSettingsOpen: false, shortcutsOpen: false } : {}),
+        ...(open ? { settingsOpen: false, appSettingsOpen: false, shortcutsOpen: false, conversationPeek: null } : {}),
       };
     }
     case "botCreationPending":
@@ -1419,6 +1432,20 @@ function reduceApp(state: AppState, action: Action): AppState {
       const selected = reducer(reducer(state, { type: "select", id: action.botId }), { type: "toggleComputer", open: true });
       return { ...selected, dataResultFocus: { botId: action.botId, id: action.cardId, requestId: (state.dataResultFocus?.requestId ?? 0) + 1, consumed: false } };
     }
+    case "peekConversation": {
+      if (state.conversationPeek === action.botId) return state;
+      if (action.botId === null) return { ...state, conversationPeek: null };
+      // One side panel at a time: the conversation takes the place of whatever was open, as the others take its place.
+      return {
+        ...state, conversationPeek: action.botId,
+        computerOpen: false, inspectorOpen: false, activityOpen: false,
+        computerOpenBots: {},
+        settingsOpen: false, pluginsOpen: false, appSettingsOpen: false,
+      };
+    }
+    case "computerViewConsumed":
+      return state.computerViewRequest?.requestId === action.requestId
+        ? { ...state, computerViewRequest: { ...state.computerViewRequest, consumed: true } } : state;
     case "dataResultFocusConsumed":
       return state.dataResultFocus?.requestId === action.requestId
         ? { ...state, dataResultFocus: { ...state.dataResultFocus, consumed: true } } : state;
@@ -1432,10 +1459,25 @@ function reduceApp(state: AppState, action: Action): AppState {
       return state.signInFocus?.requestId === action.requestId
         ? { ...state, signInFocus: { ...state.signInFocus, consumed: true } } : state;
     case "toggleComputer": {
-      const open = action.open ?? !state.computerOpen;
+      const target = action.botId !== undefined && state.bots.some((bot) => bot.id === action.botId) ? action.botId : state.selectedId;
+      // Each bot owns its own screen panel: opening one for A leaves B as it was, and closing A's does not close B's.
+      const open = action.open ?? !(target !== null && state.computerOpenBots[target] === true);
+      const nextOpen = { ...state.computerOpenBots };
+      if (target) {
+        if (open) nextOpen[target] = true;
+        else delete nextOpen[target];
+      }
       return {
-        ...state, selectedId: action.botId !== undefined && state.bots.some((bot) => bot.id === action.botId) ? action.botId : state.selectedId,
-        computerOpen: open,
+        ...state, selectedId: target,
+        computerOpenBots: nextOpen,
+        // A caller that names a tab — the Team map's cards — gets that tab, not wherever the panel was last time.
+        ...(open && action.view && target
+          ? { computerViewRequest: { botId: target, view: action.view, requestId: (state.computerViewRequest?.requestId ?? 0) + 1, consumed: false } }
+          : {}),
+        // `computerOpen` is the one the selected bot owns, which is what every layout reader asks about.
+        computerOpen: target ? open : false,
+        // Only the newest side panel shows: opening this one puts the conversation peek away.
+        conversationPeek: open ? null : state.conversationPeek,
         settingsOpen: open ? false : state.settingsOpen,
         inspectorOpen: open ? false : state.inspectorOpen,
         activityOpen: open ? false : state.activityOpen,
@@ -1448,8 +1490,10 @@ function reduceApp(state: AppState, action: Action): AppState {
       return {
         ...state,
         inspectorOpen: open,
+        conversationPeek: open ? null : state.conversationPeek,
         settingsOpen: open ? false : state.settingsOpen,
         computerOpen: open ? false : state.computerOpen,
+      ...(open ? { computerOpenBots: {} as Record<string, true> } : {}),
         activityOpen: open ? false : state.activityOpen,
         appSettingsOpen: open ? false : state.appSettingsOpen,
         notificationsOpen: open && !state.notificationsPinned ? false : state.notificationsOpen,
@@ -1460,8 +1504,10 @@ function reduceApp(state: AppState, action: Action): AppState {
       return {
         ...state,
         activityOpen: open,
+        conversationPeek: open ? null : state.conversationPeek,
         settingsOpen: open ? false : state.settingsOpen,
         computerOpen: open ? false : state.computerOpen,
+      ...(open ? { computerOpenBots: {} as Record<string, true> } : {}),
         inspectorOpen: open ? false : state.inspectorOpen,
         appSettingsOpen: open ? false : state.appSettingsOpen,
         notificationsOpen: open && !state.notificationsPinned ? false : state.notificationsOpen,
@@ -1474,6 +1520,7 @@ function reduceApp(state: AppState, action: Action): AppState {
         notificationsOpen: open,
         settingsOpen: open ? false : state.settingsOpen,
         computerOpen: open ? false : state.computerOpen,
+      ...(open ? { computerOpenBots: {} as Record<string, true> } : {}),
         inspectorOpen: open ? false : state.inspectorOpen,
         activityOpen: open ? false : state.activityOpen,
         appSettingsOpen: open ? false : state.appSettingsOpen,
@@ -1486,12 +1533,14 @@ function reduceApp(state: AppState, action: Action): AppState {
       return {
         ...state,
         appSettingsOpen: open,
+        conversationPeek: open ? null : state.conversationPeek,
         activityOpen: open ? false : state.activityOpen,
         appSettingsSection: action.section ?? (open ? "overview" : state.appSettingsSection),
         appSettingsCloudLink: action.cloudLink && open ? state.appSettingsCloudLink + 1 : 0,
         appSettingsPhonePairing: action.phonePairing && open ? state.appSettingsPhonePairing + 1 : 0,
         settingsOpen: open ? false : state.settingsOpen,
         computerOpen: open ? false : state.computerOpen,
+      ...(open ? { computerOpenBots: {} as Record<string, true> } : {}),
         inspectorOpen: open ? false : state.inspectorOpen,
         pluginsOpen: open ? false : state.pluginsOpen,
         notificationsOpen: open && !state.notificationsPinned ? false : state.notificationsOpen,
@@ -1673,10 +1722,10 @@ function reduceApp(state: AppState, action: Action): AppState {
     case "regenerateTaskTitle":
       return state;
     case "newTask":
-      return action.cwd !== undefined ? state : { ...closeUnpinnedTray(state), selectedId: action.botId, activeView: "chat" };
+      return action.cwd !== undefined ? state : { ...closeUnpinnedTray(state), selectedId: action.botId, activeView: "chat", computerOpen: state.computerOpenBots[action.botId] === true };
     case "switchTask": {
       const { [action.threadId]: _old, ...backgroundThreadEvents } = state.backgroundThreadEvents;
-      return updateBot({ ...closeTrayUnlessShown(state, action.botId, action.threadId), backgroundThreadEvents, selectedId: action.botId, forkPanel: null, activeView: "chat", revealThread: { threadId: action.threadId, nonce: (state.revealThread?.nonce ?? 0) + 1 } }, action.botId,
+      return updateBot({ ...closeTrayUnlessShown(state, action.botId, action.threadId), backgroundThreadEvents, selectedId: action.botId, computerOpen: state.computerOpenBots[action.botId] === true, forkPanel: null, activeView: "chat", revealThread: { threadId: action.threadId, nonce: (state.revealThread?.nonce ?? 0) + 1 } }, action.botId,
         (bot) => ({ ...bot, switchingTo: action.threadId }));
     }
     case "switchTaskFailed":
@@ -1848,6 +1897,9 @@ export const initialState: AppState = {
   dataSheets: {},
   dataTables: {},
   dataResultFocus: null,
+  computerViewRequest: null,
+  conversationPeek: null,
+  computerOpenBots: {},
   signInFocus: null,
   dataView: null,
   focusMessage: null,

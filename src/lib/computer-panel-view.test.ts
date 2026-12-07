@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { computerPanelTabs, readComputerPanelView, resolveComputerPanelView, writeComputerPanelView } from "./computer-panel-view";
+import { computerPanelTabs, hasStoredPanelView, readComputerPanelView, resolveComputerPanelView, writeComputerPanelView } from "./computer-panel-view";
 
 describe("computer panel view persistence", () => {
   it("restores the browser for the same bot after the expanded workspace closes", () => {
@@ -16,6 +16,29 @@ describe("computer panel view persistence", () => {
     expect(readComputerPanelView("another-bot", storage)).toBe("computer");
   });
 
+  it("says whether a bot was ever left on a tab, so a fresh one keeps its own default", () => {
+    // The panel asks this before it overrides its automatic tab: a bot that was reading its phone comes back to the phone.
+    const values = new Map<string, string>();
+    const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) };
+    expect(hasStoredPanelView("sprout", storage)).toBe(false);
+    writeComputerPanelView("sprout", "android", storage);
+    expect(hasStoredPanelView("sprout", storage)).toBe(true);
+    expect(readComputerPanelView("sprout", storage)).toBe("android");
+    expect(hasStoredPanelView("another-bot", storage)).toBe(false);
+  });
+
+  it("reports no stored tab when storage blocks the read", () => {
+    expect(hasStoredPanelView("sprout", { getItem: () => { throw new Error("blocked"); } })).toBe(false);
+  });
+  it("restores the Screen tab like any other, which it used to drop", () => {
+    // "computer" was missing from the accepted list, so a bot left on its Screen came back on the automatic tab instead.
+    const values = new Map<string, string>();
+    const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) };
+    for (const view of ["computer", "android", "browser", "data", "routines", "files"] as const) {
+      writeComputerPanelView("sprout", view, storage);
+      expect(readComputerPanelView("sprout", storage), view).toBe(view);
+    }
+  });
   it("falls back safely for stale values or blocked storage", () => {
     expect(readComputerPanelView("sprout", { getItem: () => "unknown" })).toBe("computer");
     expect(readComputerPanelView("sprout", { getItem: () => { throw new Error("blocked"); } })).toBe("computer");

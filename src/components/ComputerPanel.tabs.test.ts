@@ -6,7 +6,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { AppState, Bot, InstanceInfo } from "@/state/store";
 import { setLocale, t } from "@/lib/i18n";
 
-const fixture = vi.hoisted(() => ({ advanced: true, android: false, browser: false, page: undefined as unknown }));
+const fixture = vi.hoisted(() => ({
+  advanced: true,
+  android: false,
+  browser: false,
+  page: undefined as unknown,
+  tools: [] as Array<{ id: string; name: string; version: string; description: string; capabilities: string[]; entry: string; webUrl?: string; position: "before-computer"; defaultEnabled: boolean }>,
+}));
 
 vi.mock("./DesktopCapabilities", async (importOriginal) => ({
   ...await importOriginal<typeof import("./DesktopCapabilities")>(),
@@ -26,9 +32,18 @@ vi.mock("@/lib/interface-mode", () => ({ useAdvancedMode: () => fixture.advanced
 vi.mock("@/lib/use-owner-or-admin", () => ({ useOwnerOrAdmin: () => true }));
 vi.mock("./CloudScreenPreview", () => ({ CloudScreenPreview: () => null }));
 vi.mock("./AndroidDevicePanel", () => ({ AndroidDevicePanel: () => null, useAndroidUsbDevices: () => ({ devices: fixture.android ? [{ serial: "p1" }] : [] }) }));
+// The panel asks which phone this bot was given: the same switch decides both, so a case about the Android tab has one knob.
+vi.mock("./PhysicalPhoneSection", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./PhysicalPhoneSection")>(),
+  useBotPhone: () => ({ serial: fixture.android ? "p1" : null, known: true }),
+}));
 vi.mock("./BrowserPanel", () => ({ BrowserPanel: ({ page }: { page?: unknown }) => { fixture.page = page; return null; } }));
 vi.mock("./CloudBackendPicker", () => ({ CloudBackendPicker: () => null }));
 vi.mock("./bot-settings/RoutinesSection", () => ({ RoutinesSection: () => null }));
+vi.mock("@/panel-tools/registry", () => ({
+  loadPanelToolMeta: async () => fixture.tools,
+  PanelToolTab: ({ id }: { id: string }) => createElement("div", { "data-testid": `panel-tool-${id}` }),
+}));
 vi.mock("./data/DataPanel", () => ({ DataPanel: () => createElement("div", { "data-testid": "data-panel" }) }));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/store")>(),
@@ -105,6 +120,7 @@ beforeEach(() => {
   fixture.android = false;
   fixture.browser = false;
   fixture.page = undefined;
+  fixture.tools = [];
 });
 afterEach(() => {
   root?.unmount();
@@ -257,5 +273,79 @@ describe("Computer panel tab", () => {
       const panel = document.getElementById(tab(label).getAttribute("aria-controls")!);
       expect(panel?.getAttribute("tabindex"), label).toBe("0");
     }
+  });
+
+  it("shows only the available overflow arrows and pages the tab row", async () => {
+    await open(makeBot());
+    const row = document.querySelector<HTMLElement>('[data-testid="computer-tabs"]')!;
+    let scrollLeft = 0;
+    Object.defineProperties(row, {
+      clientWidth: { configurable: true, value: 300 },
+      scrollWidth: { configurable: true, value: 510 },
+      scrollLeft: { configurable: true, get: () => scrollLeft, set: (value: number) => { scrollLeft = value; } },
+    });
+    const scrollBy = vi.fn(({ left }: ScrollToOptions) => {
+      scrollLeft = Math.max(0, Math.min(210, scrollLeft + left!));
+    });
+    row.scrollBy = scrollBy as typeof row.scrollBy;
+
+    flushSync(() => window.dispatchEvent(new Event("resize")));
+    expect(document.querySelector('[data-tab-scroll="left"]')).toBeNull();
+    flushSync(() => document.querySelector<HTMLButtonElement>('[data-tab-scroll="right"]')!.click());
+    expect(scrollBy).toHaveBeenCalledWith({ left: 210, behavior: "smooth" });
+    flushSync(() => row.dispatchEvent(new Event("scroll")));
+    expect(document.querySelector('[data-tab-scroll="right"]')).toBeNull();
+    expect(document.querySelector('[data-tab-scroll="left"]')).not.toBeNull();
+
+    flushSync(() => document.querySelector<HTMLButtonElement>('[data-tab-scroll="left"]')!.click());
+    expect(scrollBy).toHaveBeenLastCalledWith({ left: -210, behavior: "smooth" });
+    flushSync(() => row.dispatchEvent(new Event("scroll")));
+    expect(document.querySelector('[data-tab-scroll="left"]')).toBeNull();
+    expect(document.querySelector('[data-tab-scroll="right"]')).not.toBeNull();
+  });
+
+  it("centers a panel tool when its tab is clicked", async () => {
+    fixture.tools = [{
+      id: "geo-audit", name: "GEO diagnosis", version: "1.0.0", description: "", capabilities: [],
+      entry: "panel.js", webUrl: "http://127.0.0.1:3220", position: "before-computer", defaultEnabled: true,
+    }];
+    await open(makeBot({ panelTools: ["geo-audit"] }));
+    const row = document.querySelector<HTMLElement>('[data-testid="computer-tabs"]')!;
+    Object.defineProperties(row, {
+      clientWidth: { configurable: true, value: 300 },
+      scrollWidth: { configurable: true, value: 800 },
+      scrollLeft: { configurable: true, value: 100, writable: true },
+    });
+    row.getBoundingClientRect = () => ({ left: 0 }) as DOMRect;
+    row.scrollTo = vi.fn();
+    const trigger = tab("GEO diagnosis");
+    trigger.getBoundingClientRect = () => ({ left: 260, width: 100 }) as DOMRect;
+
+    flushSync(() => trigger.click());
+    expect(row.scrollTo).toHaveBeenCalledWith({ left: 260, behavior: "smooth" });
+    expect(selected()).toBe("GEO diagnosis");
+  });
+
+  it("keeps a panel tool's full-screen action outside the scrolling tabs and closes with Escape", async () => {
+    fixture.tools = [{
+      id: "geo-audit", name: "GEO diagnosis", version: "1.0.0", description: "", capabilities: [],
+      entry: "panel.js", webUrl: "http://127.0.0.1:3220", position: "before-computer", defaultEnabled: true,
+    }];
+    await open(makeBot({ panelTools: ["geo-audit"] }));
+    flushSync(() => tab("GEO diagnosis").click());
+    await settle();
+
+    const fullScreen = document.querySelector<HTMLButtonElement>("[data-panel-tool-full-screen]")!;
+    expect(fullScreen).not.toBeNull();
+    expect(document.querySelector('[data-testid="computer-tabs"]')!.contains(fullScreen)).toBe(false);
+    flushSync(() => fullScreen.click());
+    const overlay = document.querySelector("[data-panel-tool-full-screen-overlay]")!;
+    expect(overlay.getAttribute("role")).toBe("dialog");
+    expect(overlay.querySelector('[data-testid="panel-tool-geo-audit"]')).not.toBeNull();
+    expect(document.querySelectorAll('[data-testid="panel-tool-geo-audit"]')).toHaveLength(1);
+
+    flushSync(() => overlay.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.querySelector("[data-panel-tool-full-screen-overlay]")).toBeNull();
+    expect(document.querySelector("[data-panel-tool-full-screen]")).not.toBeNull();
   });
 });

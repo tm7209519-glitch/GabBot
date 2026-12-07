@@ -38,11 +38,15 @@ vi.mock("./CloudBackendPicker", () => ({ CloudBackendPicker: () => null }));
 vi.mock("./bot-settings/RoutinesSection", () => ({ RoutinesSection: () => null }));
 vi.mock("./data/DataPanel", () => ({ DataPanel: () => createElement("div", { "data-testid": "data-panel" }) }));
 const panelViewStore = vi.hoisted(() => ({ current: "computer" }));
+// The panel keeps each bot's tab in localStorage and now prefers it over the automatic tab, so these cases seed it.
+const storedViews = vi.hoisted(() => new Map<string, string>());
 vi.mock("@/lib/computer-panel-view", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/computer-panel-view")>(),
+  hasStoredPanelView: (_botId: string) => storedViews.has(_botId),
   readComputerPanelView: () => panelViewStore.current,
   writeComputerPanelView: (_botId: string, view: string) => {
     panelViewStore.current = view;
+    storedViews.set(_botId, view);
   },
 }));
 vi.mock("@/state/store", async (importOriginal) => ({
@@ -58,6 +62,7 @@ const { ComputerPanel } = await import("./ComputerPanel");
 const { BotEditorStore, initialState } = await import("@/state/store");
 
 const PHONE: AndroidUsbDevice = { serial: "p1", state: "device", connection: "usb", model: "Pixel" };
+const BOT_ID = "scout";
 
 const engine = (instanceId: string) => ({
   instanceId, driverKind: "claudeAgent", displayName: instanceId, access: "subscription",
@@ -75,8 +80,8 @@ const makeBot = (patch: Partial<Bot> = {}): Bot => ({
 
 let root: Root | null = null;
 let features: NonNullable<AppState["config"]>["features"];
-const value = (): Parameters<typeof BotEditorStore>[0]["value"] => ({
-  state: { ...initialState, instances: [engine("claude"), engine("codex")], config: { box: { configured: true }, features } as AppState["config"] } as AppState,
+const value = (request?: AppState["computerViewRequest"]): Parameters<typeof BotEditorStore>[0]["value"] => ({
+  state: { ...initialState, instances: [engine("claude"), engine("codex")], ...(request ? { computerViewRequest: request } : {}), config: { box: { configured: true }, features } as AppState["config"] } as AppState,
   dispatch: vi.fn(),
   flushBotPatches: async () => null,
   refreshInstances: async () => {},
@@ -85,13 +90,13 @@ const value = (): Parameters<typeof BotEditorStore>[0]["value"] => ({
 const settle = async () => {
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 };
-const open = async (bot: Bot) => {
+const open = async (bot: Bot, request?: AppState["computerViewRequest"]) => {
   if (!root) {
     const container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
   }
-  flushSync(() => root!.render(createElement(BotEditorStore, { value: value(), children: createElement(ComputerPanel, { bot }) })));
+  flushSync(() => root!.render(createElement(BotEditorStore, { value: value(request), children: createElement(ComputerPanel, { bot }) })));
   await settle();
 };
 /** Drops the panel, so the next case starts from a fresh mount. */
@@ -106,7 +111,16 @@ const selectedTab = () => [...document.querySelectorAll<HTMLButtonElement>('[dat
 /** The desktop app's answer to an adb check, and the server's answer to its phone list. */
 function hosts(serverPhones: AndroidDeviceStatus, desktopPhones: AndroidDeviceStatus = { available: true, devices: [] }) {
   const bridge = { status: vi.fn(async () => desktopPhones), frame: async () => ({ serial: "", dataUrl: "" }), input: async () => {} };
-  const fetch = vi.fn(async (_path: string) => new Response(JSON.stringify(serverPhones), { headers: { "content-type": "application/json" } }));
+  // The bot's own phones, not the machine's: without this the phone tab is not this bot's to show.
+  const assigned = Array.isArray(serverPhones.devices) && serverPhones.devices.length > 0
+    ? { available: true, phones: serverPhones.devices.map((device) => ({ ...device, boundBotIds: [BOT_ID] })) }
+    : { available: true, phones: [] };
+  const fetch = vi.fn(async (_path: string) => {
+    const body = _path.startsWith("/api/physical-phones") ? assigned
+      : _path.includes("/physical-phone") ? { serial: assigned.phones[0]?.serial ?? null }
+      : serverPhones;
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  });
   vi.stubGlobal("ogb", { androidDevice: bridge });
   vi.stubGlobal("fetch", fetch);
   return { bridge, asked: () => fetch.mock.calls.map(([path]) => path) };
@@ -114,8 +128,13 @@ function hosts(serverPhones: AndroidDeviceStatus, desktopPhones: AndroidDeviceSt
 
 /** An adb check that never answers, leaving discovery unfinished. */
 const pendingCheck = () => new Promise<AndroidDeviceStatus>(() => {});
-/** Points the native bridge at an answer and re-renders, restarting the poll. */
-async function check(bot: Bot, status: () => Promise<AndroidDeviceStatus>) {
+/**
+ * Points the native bridge at an answer and re-renders, restarting the poll.
+ *
+ * `serial` is what the server says this bot was assigned — the phone tab is the bot's own, so a case that expects the tab
+ * passes it, and a case about adb alone leaves it null.
+ */
+async function check(bot: Bot, status: () => Promise<AndroidDeviceStatus>, serial: string | null = PHONE.serial) {
   vi.stubGlobal("ogb", {
     androidDevice: {
       status,
@@ -123,6 +142,15 @@ async function check(bot: Bot, status: () => Promise<AndroidDeviceStatus>) {
       input: async () => {},
     },
   });
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    const route = String(path);
+    const body = route.startsWith("/api/physical-phones")
+      ? { available: true, phones: serial ? [{ serial, link: "usb", state: "device", model: "Pixel", boundBotIds: [BOT_ID] }] : [] }
+      : route.includes("/physical-phone")
+        ? { serial }
+        : {};
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  }));
   await open(bot);
 }
 
@@ -210,11 +238,14 @@ describe("Computer panel Android tab", () => {
 
   it("shows the server's phones while features.usbPhoneTakeover is on", async () => {
     features = { skillAuthoring: true, usbPhoneTakeover: true };
+    // This bot was left on its phone: the panel prefers a tab it has seen over the automatic one.
     panelViewStore.current = "android";
+    storedViews.set("scout", "android");
     const { bridge, asked } = hosts({ available: true, devices: [PHONE] });
     await open(makeBot());
 
-    expect(asked()).toEqual(["/api/usb-phones"]);
+    expect(asked()).toContain("/api/usb-phones");
+    expect(asked()).toContain("/api/bots/scout/physical-phone");
     expect(bridge.status).not.toHaveBeenCalled();
     expect(selectedTab()).toBe("Phone");
     expect(androidPanel.props).toEqual({ status: { available: true, devices: [PHONE], scanned: true }, botId: "scout", serverPhones: true });
@@ -227,18 +258,51 @@ describe("Computer panel Android tab", () => {
     await open(makeBot());
     expect(panelViewStore.current).toBe("android");
 
+    close();
+
     hosts({ available: true, devices: [] });
+
     await open(makeBot());
     expect(panelViewStore.current).toBe("computer");
   });
 
+  it("opens the phone when the map asks for the phone, even on a bot whose desktop is a browser", async () => {
+    // The map names the tab its card stands for; a bot whose own computer setting is "browser" must not win over that.
+    const bot = makeBot({ computer: "browser" } as Partial<Bot>);
+    const { bridge } = hosts({ available: true, devices: [PHONE] }, { available: true, devices: [PHONE] });
+    expect(bridge).toBeDefined();
+    await check(bot, async () => ({ available: true, devices: [PHONE] }));
+    await open(bot, { botId: bot.id, view: "android", requestId: 1, consumed: false });
+    expect(selectedTab()).toBe("Phone");
+  });
+  it("comes back to the screen tab a bot was left on, not to its automatic browser", async () => {
+    // The bot's own computer setting says browser; the person last left this bot on Screen. Coming back must land there.
+    features = { skillAuthoring: true, usbPhoneTakeover: false };
+    const bot = makeBot({ computer: "browser" } as Partial<Bot>);
+    panelViewStore.current = "computer";
+    storedViews.set(bot.id, "computer");
+    await check(bot, async () => ({ available: true, devices: [PHONE] }));
+
+    expect(selectedTab()).toBe("Screen");
+  });
+  it("offers no phone tab to a bot the person assigned no phone", async () => {
+    // A cable is plugged in and adb answers, but this bot was given nothing: the tab is not its to show.
+    panelViewStore.current = "android";
+    await check(makeBot(), async () => ({ available: true, devices: [PHONE] }), null);
+
+    expect(selectedTab()).toBe("Screen");
+    expect(androidPanel.props).toBeUndefined();
+    // A stored phone view is cleaned up, so the next visit starts where the bot can actually go.
+    expect(panelViewStore.current).toBe("computer");
+  });
   it("shows the desktop app's phones while features.usbPhoneTakeover is off", async () => {
     features = { skillAuthoring: true, usbPhoneTakeover: false };
     panelViewStore.current = "android";
-    const { bridge, asked } = hosts({ available: true, devices: [] }, { available: true, devices: [PHONE] });
+    // This bot has a phone; the case is about which channel reads it, not about the assignment.
+    const { bridge, asked } = hosts({ available: true, devices: [PHONE] }, { available: true, devices: [PHONE] });
     await open(makeBot());
 
-    expect(asked()).toEqual([]);
+    expect(asked()).toContain("/api/bots/scout/physical-phone");
     expect(bridge.status).toHaveBeenCalled();
     expect(androidPanel.props).toEqual({ status: { available: true, devices: [PHONE], scanned: true }, botId: "scout", serverPhones: false });
   });

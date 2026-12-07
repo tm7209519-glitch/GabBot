@@ -645,10 +645,6 @@ export type AndroidDeviceStatus = {
   reasonCode?: "adb-unavailable" | "adb-failed";
   message?: string;
   devices: AndroidUsbDevice[];
-  /** The container behind a bot's own phone, and whether it is up. A phone on this computer answers offline until
-   * its container runs, so the panel offers to start it instead of asking for a cable. */
-  container?: string;
-  running?: boolean;
 };
 
 export type AndroidDeviceInput =
@@ -676,7 +672,7 @@ export type PhysicalPhone = {
   model: string;
   android?: string;
   /** The one bot this phone belongs to; a second binding is refused. */
-  boundBotId?: string;
+  boundBotIds?: string[];
   /** Flagged by the observation layer: it takes no more input until someone clears it. */
   suspended?: boolean;
   /** When this computer first drove it: a channel younger than the cooldown is not ready for a valuable account. */
