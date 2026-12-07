@@ -19,6 +19,7 @@ const PHONE = { serial: "R58M12ABCDE", link: "usb" as const, state: "device" as 
 function manager(overrides: Partial<PhysicalPhones> = {}): PhysicalPhones {
   return {
     list: async () => ({ available: true, phones: [PHONE] }),
+    rescan: async () => ({ available: true, phones: [PHONE] }),
     adopt: async (serial: string) => ({ ...PHONE, serial }),
     pair: async (request) => ({ ...PHONE, serial: `${request.host}:${request.port}`, link: "wifi" }),
     connect: async (address: string) => ({ ...PHONE, serial: address, link: "wifi" }),
@@ -26,6 +27,7 @@ function manager(overrides: Partial<PhysicalPhones> = {}): PhysicalPhones {
     known: () => true,
     serialFor: () => null,
     bind: async () => {},
+    bindBots: async (serial: string, botIds: readonly string[]) => ({ serial, link: "usb", boundBotIds: [...botIds], pairedAt: new Date(0).toISOString(), firstUsedAt: new Date(0).toISOString(), lastSeenAt: new Date(0).toISOString() }),
     suspend: async () => {},
     rename: async () => {},
     profile: async (serial: string) => ({
@@ -70,6 +72,8 @@ async function serve(made: PhysicalPhones = manager(), auth: unknown = { kind: "
     post: (path: string, body: unknown, headers: Record<string, string> = { "content-type": "application/json" }) =>
       fetch(`${base}${path}`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }),
     del: (path: string) => fetch(`${base}${path}`, { method: "DELETE" }),
+    put: (path: string, body: unknown) =>
+      fetch(`${base}${path}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
   };
 }
 
@@ -95,6 +99,19 @@ describe("the real-phone routes", () => {
     expect(await (await served.post("/api/physical-phones/connect", { address: "192.168.1.23:37123" })).json())
       .toMatchObject({ ok: true, phone: { serial: "192.168.1.23:37123", link: "wifi" } });
     expect((await served.post("/api/physical-phones/connect", {})).status).toBe(400);
+  });
+
+  it("starts adb's server over when the panel asks it to check again", async () => {
+    let asked = 0;
+    const served = await serve(manager({
+      rescan: async () => {
+        asked += 1;
+        return { available: true, phones: [PHONE] };
+      },
+    }));
+    expect(await (await served.post("/api/physical-phones/rescan", {})).json())
+      .toEqual({ ok: true, available: true, phones: [PHONE] });
+    expect(asked).toBe(1);
   });
 
   it("wants both ports and six digits before it pairs", async () => {
@@ -194,18 +211,35 @@ describe("the real-phone routes", () => {
     expect(seen).toEqual([["R58M12ABCDE", "工作号"], ["R58M12ABCDE", null]]);
   });
 
-  it("binds a phone to one bot, and calls a second bot's attempt a conflict", async () => {
+  it("binds a phone to a bot, and lets a second bot use the same phone", async () => {
     const bound: Array<[string, string | null]> = [];
     const served = await serve(manager({
       bind: async (botId, serial) => {
-        if (serial === "TAKEN") throw new Error("Another bot already uses that phone");
         bound.push([botId, serial]);
       },
     }));
 
     expect((await served.post("/api/bots/bot-7/physical-phone", { serial: "R58M12ABCDE" })).status).toBe(200);
+    expect((await served.post("/api/bots/bot-8/physical-phone", { serial: "R58M12ABCDE" })).status).toBe(200);
     expect((await served.post("/api/bots/bot-7/physical-phone", { serial: null })).status).toBe(200);
-    expect((await served.post("/api/bots/bot-8/physical-phone", { serial: "TAKEN" })).status).toBe(409);
-    expect(bound).toEqual([["bot-7", "R58M12ABCDE"], ["bot-7", null]]);
+    expect(bound).toEqual([["bot-7", "R58M12ABCDE"], ["bot-8", "R58M12ABCDE"], ["bot-7", null]]);
+  });
+
+  it("replaces one phone's whole bot list from the phone's own row", async () => {
+    const calls: Array<[string, readonly string[]]> = [];
+    const served = await serve(manager({
+      bindBots: async (serial, botIds) => {
+        calls.push([serial, botIds]);
+        return { serial, link: "usb", boundBotIds: [...botIds], pairedAt: new Date(0).toISOString(), firstUsedAt: new Date(0).toISOString(), lastSeenAt: new Date(0).toISOString() };
+      },
+    }));
+
+    const answer = await served.put("/api/physical-phones/R58M12ABCDE/bots", { bots: ["bot-7", "bot-8"] });
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({ ok: true, bots: ["bot-7", "bot-8"] });
+    expect(calls).toEqual([["R58M12ABCDE", ["bot-7", "bot-8"]]]);
+
+    // A serial adb could never report is refused before the manager is asked.
+    expect((await served.put("/api/physical-phones/-bad/bots", { bots: [] })).status).toBe(400);
   });
 });

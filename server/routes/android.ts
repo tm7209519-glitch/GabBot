@@ -7,19 +7,12 @@
 // browser pointed at this machine from elsewhere never reaches it — the same boundary electron's trustedMainFrame
 // draws for the desktop window.
 import { KEYCODES, connectedDevices, onDevice, readySerial, resolveAdbPath } from "../drivers/phone-proxy.ts";
-import type { AndroidInstanceState } from "../android-instances.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { PASS, type RouteContext, type RouteHandler } from "./table.ts";
 
 const STATUS = "/api/android/status";
 const FRAME = /^\/api\/android\/frame\/(.+)$/;
 const INPUT = /^\/api\/android\/input\/(.+)$/;
-/** A per-bot phone is addressed under its bot, so one bot's panel never reaches another's container. */
-const BOT_STATUS = /^\/api\/bots\/([^/]+)\/android\/status$/;
-const BOT_START = /^\/api\/bots\/([^/]+)\/android\/start$/;
-const BOT_STOP = /^\/api\/bots\/([^/]+)\/android\/stop$/;
-const BOT_FRAME = /^\/api\/bots\/([^/]+)\/android\/frame\/(.+)$/;
-const BOT_INPUT = /^\/api\/bots\/([^/]+)\/android\/input\/(.+)$/;
 
 const ONLY_THIS_COMPUTER = "Only OpenMausBot on this computer can control the Android screen.";
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -83,99 +76,11 @@ export async function adbDeviceInput(serial: string, payload: unknown): Promise<
   throw new Error("Unsupported Android input");
 }
 
-/** The per-bot manager, injected so tests drive it without docker or WSL. */
-export interface AndroidBotPhones {
-  state(botId: string): Promise<AndroidInstanceState>;
-  ensure(botId: string): Promise<AndroidInstanceState>;
-  stop(botId: string): Promise<void>;
-  touch(botId: string): void;
-}
-
-export function createAndroidRoutes(phones?: AndroidBotPhones): RouteHandler {
-  /** A bot may only drive the phone the manager hands its own bot id. */
-  async function botSerial(botId: string): Promise<string> {
-    if (!phones) throw new Error("Per-bot Android phones are unavailable on this server");
-    phones.touch(botId);
-    return (await phones.ensure(botId)).serial;
-  }
-
+export function createAndroidRoutes(): RouteHandler {
   return async ({ req, res, path, method, auth, json, readBody }: RouteContext): Promise<typeof PASS | void> => {
-    const scoped = path.startsWith("/api/bots/") && path.includes("/android/");
-    if (!path.startsWith("/api/android/") && !scoped) return PASS;
+    if (!path.startsWith("/api/android/")) return PASS;
     if (!androidAllowed(auth)) return json(res, 403, { error: ONLY_THIS_COMPUTER });
     res.setHeader("Cache-Control", "no-store");
-
-    if (scoped) {
-      const status = BOT_STATUS.exec(path);
-      if (status && method === "GET") {
-        if (!phones) return json(res, 200, { available: false, reasonCode: "adb-unavailable", devices: [] });
-        const botId = decodeURIComponent(status[1]!);
-        // The panel polls this while it is on screen, so a status read counts as using the phone.
-        phones.touch(botId);
-        try {
-          const instance = await phones.state(botId);
-          return json(res, 200, {
-            available: true,
-            devices: [{ serial: instance.serial, state: instance.ready ? "device" : "offline", connection: "network", model: "ReDroid (this bot's phone)" }],
-            container: instance.container,
-            running: instance.status === "running",
-          });
-        } catch (error) {
-          return json(res, 200, { available: false, reasonCode: "adb-failed", message: error instanceof Error ? error.message : String(error), devices: [] });
-        }
-      }
-
-      const start = BOT_START.exec(path);
-      if (start && method === "POST") {
-        try {
-          const instance = await phones!.ensure(decodeURIComponent(start[1]!));
-          return json(res, 200, { ok: instance.ready, serial: instance.serial, ready: instance.ready });
-        } catch (error) {
-          return json(res, 503, { error: error instanceof Error ? error.message : String(error) });
-        }
-      }
-
-      const stop = BOT_STOP.exec(path);
-      if (stop && method === "POST") {
-        try {
-          await phones!.stop(decodeURIComponent(stop[1]!));
-          return json(res, 200, { ok: true });
-        } catch (error) {
-          return json(res, 503, { error: error instanceof Error ? error.message : String(error) });
-        }
-      }
-
-      const frame = BOT_FRAME.exec(path);
-      if (frame && method === "GET") {
-        try {
-          const serial = await botSerial(decodeURIComponent(frame[1]!));
-          const png = await onDevice(serial, ["exec-out", "screencap", "-p"], true);
-          if (png.length < 1_024 || !png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
-            return json(res, 502, { error: "The Android device returned an invalid screen capture" });
-          }
-          res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
-          res.end(png);
-        } catch (error) {
-          return json(res, 503, { error: error instanceof Error ? error.message : String(error) });
-        }
-        return;
-      }
-
-      const input = BOT_INPUT.exec(path);
-      if (input && method === "POST") {
-        if (!/^application\/json\b/i.test(String(req.headers["content-type"] ?? ""))) {
-          return json(res, 415, { error: "JSON required" });
-        }
-        try {
-          const serial = await botSerial(decodeURIComponent(input[1]!));
-          await adbDeviceInput(serial, await readBody(req, 4_096));
-          return json(res, 200, { ok: true });
-        } catch (error) {
-          return json(res, 400, { error: error instanceof Error ? error.message : String(error) });
-        }
-      }
-      return json(res, 404, { error: "not found" });
-    }
 
     if (path === STATUS && method === "GET") {
       if (!resolveAdbPath()) return json(res, 200, { available: false, reasonCode: "adb-unavailable", devices: [] });

@@ -8,9 +8,11 @@ import { isPairRequest, isPhysicalSerial, sharedPhysicalPhones, type PhysicalPho
 
 const ONLY_THIS_COMPUTER = "Only OpenMausBot on this computer can connect a real phone.";
 const LIST = "/api/physical-phones";
+const RESCAN = "/api/physical-phones/rescan";
 const CONNECT = "/api/physical-phones/connect";
 const PAIR = "/api/physical-phones/pair";
 const PHONE = /^\/api\/physical-phones\/([\w.:-]{1,64})$/;
+const BOTS = /^\/api\/physical-phones\/([\w.:-]{1,64})\/bots$/;
 const SUSPEND = /^\/api\/physical-phones\/([\w.:-]{1,64})\/suspend$/;
 const LABEL = /^\/api\/physical-phones\/([\w.:-]{1,64})\/label$/;
 const PROFILE = /^\/api\/physical-phones\/([\w.:-]{1,64})\/profile$/;
@@ -46,6 +48,14 @@ export function createPhysicalPhoneRoutes(phones: PhysicalPhones): RouteHandler 
         return json(res, 200, await phones.list());
       } catch (error) {
         return json(res, 200, { available: false, reasonCode: "adb-failed", message: text(error), phones: [] });
+      }
+    }
+
+    if (path === RESCAN && method === "POST") {
+      try {
+        return json(res, 200, { ok: true, ...(await phones.rescan()) });
+      } catch (error) {
+        return json(res, 200, { ok: false, available: false, reasonCode: "adb-failed", message: text(error), phones: [] });
       }
     }
 
@@ -153,6 +163,16 @@ export function createPhysicalPhoneRoutes(phones: PhysicalPhones): RouteHandler 
     }
 
     const bind = BIND.exec(path);
+    // What this bot may drive. The panel asks before it offers a phone tab, so a bot with no phone shows none.
+    if (bind && method === "GET") {
+      try {
+        const botId = decodeURIComponent(bind[1]!);
+        return json(res, 200, { serial: phones.serialFor(botId) });
+      } catch (error) {
+        return json(res, 400, { error: text(error) });
+      }
+    }
+
     if (bind && method === "POST") {
       try {
         const payload = await body();
@@ -161,9 +181,25 @@ export function createPhysicalPhoneRoutes(phones: PhysicalPhones): RouteHandler 
         await phones.bind(botId, serial);
         return json(res, 200, { ok: true });
       } catch (error) {
-        // A phone belongs to one bot: that refusal is a conflict, not a bad request.
-        const message = text(error);
-        return json(res, message.includes("Another bot") ? 409 : 400, { error: message });
+        return json(res, 400, { error: text(error) });
+      }
+    }
+
+    const bots = BOTS.exec(path);
+    if (bots && (method === "PUT" || method === "GET")) {
+      try {
+        const serial = decodeURIComponent(bots[1]!);
+        if (!isPhysicalSerial(serial)) return json(res, 400, { error: "That is not an Android serial" });
+        if (method === "GET") {
+          const listed = (await phones.list()).phones.find((entry) => entry.serial === serial);
+          return json(res, 200, { bots: listed?.boundBotIds ?? [] });
+        }
+        const payload = await body();
+        const ids = Array.isArray(payload.bots) ? payload.bots.filter((id): id is string => typeof id === "string") : [];
+        const entry = await phones.bindBots(serial, ids);
+        return json(res, 200, { ok: true, bots: entry.boundBotIds });
+      } catch (error) {
+        return json(res, 400, { error: text(error) });
       }
     }
 

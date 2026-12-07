@@ -192,7 +192,7 @@ describe("phone MCP text input", () => {
 
   it("asks for ADBKeyBoard and types nothing when it is not switched on in the phone's keyboard list", async () => {
     const phone = device(VENDOR_KEYBOARD);
-    await expect(typePhoneText(phone.shell, "二手 iPad")).rejects.toThrow("Only letters, digits, spaces and _.,@- can be typed until ADBKeyBoard (https://github.com/senzhk/ADBKeyBoard) is installed and switched on in the phone's keyboard list");
+    await expect(typePhoneText(phone.shell, "二手 iPad")).rejects.toThrow("Nothing was typed: this phone takes non-ASCII text through the mirrored screen");
     expect(phone.commands).toEqual([["settings", "get", "secure", "default_input_method"], ["ime", "list", "-s"]]);
   });
 
@@ -245,8 +245,8 @@ describe("phone MCP text input", () => {
   it.each(["二手 iPad", "iPad"])("asks for ADBKeyBoard and neither clears nor types when it is not switched on in the phone's keyboard list (%s)", async (text) => {
     const phone = device(VENDOR_KEYBOARD);
     const refused = typePhoneText(phone.shell, text, true);
-    await expect(refused).rejects.toThrow("A field can be cleared only when ADBKeyBoard (https://github.com/senzhk/ADBKeyBoard) is installed and switched on in the phone's keyboard list");
-    await expect(refused).rejects.toThrow("call type_text without clear and remove the old text with press delete");
+    await expect(refused).rejects.toThrow("Nothing was cleared: this phone takes non-ASCII text through the mirrored screen");
+    await expect(refused).rejects.toThrow("Never clear a field with backspaces");
     expect(phone.commands).toEqual([["settings", "get", "secure", "default_input_method"], ["ime", "list", "-s"]]);
   });
 
@@ -319,7 +319,7 @@ describe("phone MCP text input", () => {
       ["the phone's shell would not read the package name in the default keyboard's id as written", "com.x$y/.Ime", ["com.x$y/.Ime", ADB_KEYBOARD]],
     ])("asks for ADBKeyBoard and switches nothing when %s", async (_case, keyboard, switchedOn) => {
       const phone = switching([SWITCHED_AND_SHOWN], keyboard, switchedOn);
-      await expect(typePhoneText(phone.shell, "二手 iPad")).rejects.toThrow(new Error("Only letters, digits, spaces and _.,@- can be typed until ADBKeyBoard (https://github.com/senzhk/ADBKeyBoard) is installed and switched on in the phone's keyboard list. Ask the person to set it up, or type only those characters."));
+      await expect(typePhoneText(phone.shell, "二手 iPad")).rejects.toThrow(new Error("Nothing was typed: this phone takes non-ASCII text through the mirrored screen. Open the phone panel on this computer, watch the phone once, then call type_text again with the whole string. Never type pinyin to compose Chinese, and never tap keyboard keys."));
       expect(phone.commands).toEqual([KEYBOARD, KEYBOARDS]);
     });
 
@@ -979,7 +979,8 @@ describe("phone MCP calls claim before each command sent to the phone", () => {
 
   beforeEach(() => {
     vi.stubEnv("OMB_ADB_PATH", process.execPath);
-    vi.stubEnv("PH_ANDROID_SERIAL", "");
+    // These cases drive the driver as the panel does: no bot assignment in the environment, so the cable is fair game.
+    delete process.env.PH_ANDROID_SERIAL;
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -1271,4 +1272,24 @@ describe("phone MCP calls claim before each command sent to the phone", () => {
     expect(result).toEqual({ content: [{ type: "text", text: "The phone is still on ADBKeyBoard, which shows no keys. Tell the person to choose their keyboard again in the phone's settings, and call read_screen to see whether the text arrived." }], isError: true });
     expect(commands).toEqual([DEVICES, KEYBOARD, KEYBOARDS, INPUT_STATE, SWITCH, INPUT_STATE, onPhone("shell", "am", "broadcast", "-a", "ADB_INPUT_B64", "-p", "com.android.adbkeyboard", "--es", "msg", "5LqM5omL"), RESTORE]);
   });
+  it("reaches no phone at all when this bot was assigned none", async () => {
+    // The harness sets PH_ANDROID_SERIAL to "" for a bot with no phone; a cable plugged into the machine is not its to drive.
+    const { commands, call } = phone();
+    vi.stubEnv("PH_ANDROID_SERIAL", "");
+    const status = await call("status");
+    const said = JSON.parse((status as { content: { text: string }[] }).content[0]!.text) as { devices: unknown[] };
+    expect(said.devices).toEqual([]);
+
+    const tapped = await call("tap", { x: 10, y: 20 });
+    expect((tapped as { content: { text: string }[] }).content[0]!.text).toContain("This bot has no real phone assigned");
+    expect(commands.filter((command: string[]) => command.join(" ").includes("input"))).toEqual([]);
+  });
+
+  it("refuses a phone the person did not assign to this bot", async () => {
+    const { call } = phone();
+    vi.stubEnv("PH_ANDROID_SERIAL", "MINE123");
+    const tapped = await call("tap", { x: 10, y: 20, serial: "USB123" });
+    expect((tapped as { content: { text: string }[] }).content[0]!.text).toContain("not assigned to this bot");
+  });
+
 });

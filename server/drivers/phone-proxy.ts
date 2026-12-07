@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 
 import { PHONE_STEP_TOOLS, type PhoneStepTool } from "../../shared/phone-steps.ts";
 import { CONTROL_ACT_WITHIN_MS, CONTROL_WAIT_MS } from "../control-client.ts";
+import { flowTool } from "../physical/flows/tool.ts";
 import { readStdioLines } from "../stdio-lines.ts";
 
 type Json = Record<string, unknown>;
@@ -186,99 +187,54 @@ function isUsable(device: Device) {
   // The phone this process was told to drive: a real phone on the network is named by the harness, never by a caller,
   // so it is the one network address outside the local bridge that this driver accepts.
   if (device.serial === ownSerial()) return true;
-  if (device.connection === "usb") return true;
-  if (device.connection === "network") return isLocalSerial(device.serial);
-  return false;
+  return device.connection === "usb";
 }
 
-// ReDroid publishes adbd on a TCP port, but adb only sees it after an explicit `adb connect` (its
-// auto-discovery mislabels port 5555 as `emulator-5554`, which the emulator filter would drop). Probe the
-// endpoints this driver is responsible for when nothing is visible yet; anything not local is never probed.
-const CONNECT_RETRY_MS = 5_000;
-let lastConnectAttempt = 0;
-
-/** The shared phone, at a fixed address on the per-bot bridge. Before per-bot phones it answered on loopback with
- *  host networking, which made a second ReDroid impossible; redroid-boot.sh puts it here now. A per-bot address
- *  never collides with it: those start their third octet at 1. */
-export const SHARED_PHONE_SERIAL = `${LOCAL_ADB_SUBNET_PREFIX}.0.2:5555`;
-
-/** The phone this driver was given, if it was given one: a bot's own instance outranks the shared default. */
+/** The phone this driver was given, if it was given one. */
 const ownSerial = () => process.env.PH_ANDROID_SERIAL?.trim() ?? "";
 
-function redroidEndpoints() {
-  const own = ownSerial();
-  // A driver with a phone of its own has no business connecting the shared one.
-  const configured = process.env.OMB_REDROID_ENDPOINTS ?? (own ? "" : SHARED_PHONE_SERIAL);
-  const entries = [own, ...configured.split(",").map((entry) => entry.trim())];
-  return [...new Set(entries)].filter((entry) => entry && isLocalSerial(entry));
-}
-
-async function probeNetworkDevices(adb: Adb) {
-  const endpoints = redroidEndpoints();
-  if (!endpoints.length) return;
-  if (Date.now() - lastConnectAttempt < CONNECT_RETRY_MS) return;
-  lastConnectAttempt = Date.now();
-  await Promise.all(
-    endpoints.map((endpoint) =>
-      adb(["connect", endpoint], { timeoutMs: 6_000 }).catch(() => undefined),
-    ),
-  );
-}
+/**
+ * Whether this process is a bot's own driver, and which phone that bot was assigned.
+ *
+ * The harness always sets `PH_ANDROID_SERIAL` for a bot's driver — empty when the person assigned no phone — and never
+ * sets it in the panel's own process. That difference is what stops an unassigned bot from picking up whatever phone
+ * happens to be plugged in: `undefined` means "the panel may drive any phone", `""` means "this bot has none".
+ */
+const botAssignment = (): string | undefined => process.env.PH_ANDROID_SERIAL?.trim();
 
 async function listDevices(adb: Adb) {
   return parseDevices((await adb(["devices", "-l"])).toString("utf8")).filter(isUsable);
 }
 
+/** The phones a bot's driver may see: its own assignment, never the machine's whole cable. */
+function assignedOnly(devices: Device[]): Device[] {
+  const assigned = botAssignment();
+  if (assigned === undefined) return devices;
+  return assigned ? devices.filter((device) => device.serial === assigned) : [];
+}
+
 export async function connectedDevices(adb: Adb = runAdb): Promise<Device[]> {
   if (!resolveAdbPath()) return [];
-  const devices = await listDevices(adb);
-  if (devices.length) return devices;
-  await probeNetworkDevices(adb);
-  return listDevices(adb);
-}
-
-/** A bot's phone is a container that only runs while that bot is using it, so the first tool call of a turn is
- *  what has to start it. This driver holds the phone's address but not docker, so it asks the harness that owns
- *  both to start it and waits a bounded while for the phone to answer. */
-const WAKE_BUDGET_MS = 45_000;
-const WAKE_STEP_MS = 2_000;
-let wakeInFlight: Promise<unknown> | null = null;
-
-function askHarnessToStartPhone(): void {
-  const url = process.env.PH_ANDROID_START_URL?.trim();
-  if (!url || wakeInFlight) return;
-  let target: URL;
-  try {
-    target = new URL(url);
-  } catch {
-    return;
-  }
-  // Only ever this computer: the phone is a container on this machine, never a remote harness.
-  if (target.protocol !== "http:" || !isLocalHost(target.hostname)) return;
-  wakeInFlight = fetch(target, { method: "POST", signal: AbortSignal.timeout(WAKE_BUDGET_MS) })
-    .catch(() => undefined)
-    .finally(() => { wakeInFlight = null; });
-}
-
-async function waitForOwnPhone(adb: Adb, serial: string): Promise<Device[]> {
-  if (!process.env.PH_ANDROID_START_URL?.trim()) return connectedDevices(adb);
-  askHarnessToStartPhone();
-  const deadline = Date.now() + WAKE_BUDGET_MS;
-  let devices = await connectedDevices(adb);
-  while (Date.now() < deadline && !devices.some((device) => device.serial === serial)) {
-    await new Promise((resolve) => setTimeout(resolve, WAKE_STEP_MS));
-    devices = await connectedDevices(adb);
-  }
-  return devices;
+  return assignedOnly(await listDevices(adb));
 }
 
 export async function readySerial(requested?: unknown, adb: Adb = runAdb): Promise<string> {
-  const serial = typeof requested === "string" && requested ? requested : ownSerial();
-  let devices = await connectedDevices(adb);
-  if (serial && !devices.some((device) => device.serial === serial)) devices = await waitForOwnPhone(adb, serial);
+  const assigned = botAssignment();
+  const asked = typeof requested === "string" && requested ? requested : "";
+  // A bot drives the phone the person gave it, and nothing else: an unassigned bot reaches no phone at all.
+  if (assigned !== undefined && asked && asked !== assigned) {
+    throw new Error("That phone is not assigned to this bot. Choose one in Settings → Real phones.");
+  }
+  const serial = asked || assigned || "";
+  if (assigned !== undefined && !serial) {
+    throw new Error("This bot has no real phone assigned. Assign one in Settings → Real phones.");
+  }
+  const devices = await connectedDevices(adb);
   const candidates = serial ? devices.filter((device) => device.serial === serial) : devices;
-  if (!candidates.length) throw new Error("No Android device is connected. Plug in a USB device or start the local ReDroid container.");
-  if (candidates.length > 1 && !serial) throw new Error("Multiple Android devices are connected; pass serial");
+  if (!candidates.length) {
+    throw new Error("No Android phone is connected. Plug in a real phone with USB debugging on, then run adb devices.");
+  }
+  if (candidates.length > 1 && !serial) throw new Error("Multiple Android phones are connected; pass serial");
   const device = candidates[0];
   if (device.state === "unauthorized") throw new Error("Unlock the phone and accept Allow USB debugging");
   if (device.state !== "device") throw new Error(`The Android device is ${device.state}`);
@@ -323,9 +279,11 @@ export async function typePhoneText(shell: Shell, text: string, clear = false, u
   if (keyboard === ADB_KEYBOARD) return sendThroughAdbKeyboard(shell, text, clear);
   const switchedOn = (await shell("ime", "list", "-s")).split(/\s+/);
   if (!switchedOn.includes(ADB_KEYBOARD) || !switchedOn.includes(keyboard) || !SAFE_KEYBOARD_ID.test(keyboard)) {
+    // Chinese travels through the mirrored phone as one clipboard paste; this cascode only runs when that channel is
+    // closed. Saying "type only letters" here is what made a model fall back to typing pinyin letter by letter.
     throw new Error(clear
-      ? "A field can be cleared only when ADBKeyBoard (https://github.com/senzhk/ADBKeyBoard) is installed and switched on in the phone's keyboard list. Ask the person to set it up, or call type_text without clear and remove the old text with press delete."
-      : "Only letters, digits, spaces and _.,@- can be typed until ADBKeyBoard (https://github.com/senzhk/ADBKeyBoard) is installed and switched on in the phone's keyboard list. Ask the person to set it up, or type only those characters.");
+      ? "Nothing was cleared: this phone takes non-ASCII text through the mirrored screen. Open the phone panel on this computer, watch the phone once, then call type_text again with clear: true. Never clear a field with backspaces."
+      : "Nothing was typed: this phone takes non-ASCII text through the mirrored screen. Open the phone panel on this computer, watch the phone once, then call type_text again with the whole string. Never type pinyin to compose Chinese, and never tap keyboard keys.");
   }
   // A keyboard switch sent while a tapped field's keyboard is still coming up can leave the field with no keyboard at all (seen on Android 9).
   await waitForInputState(shell, (inputState) => !noKeyboardUp(inputState));
@@ -471,6 +429,7 @@ const SINGLE_TOOLS = [
   { name: "type_text", description: "Type text into the focused Android field. Letters, digits, spaces and _.,@- always work; other text, such as Chinese, emoji or +, needs the ADBKeyBoard app switched on in the phone's keyboard list. Set clear to true to empty the field first, which also needs ADBKeyBoard. Never enter passwords or payment details. A one-time code only for a sign-in the person asked for, into the app it was sent for.", inputSchema: { type: "object", properties: { text: { type: "string", maxLength: 256 }, clear: { type: "boolean" }, serial: { type: "string" } }, required: ["text"] } },
   { name: "gesture_batch", description: "Play several gestures in one call: taps, swipes and text, in order, with human pauses drawn between them. Use this instead of one call per gesture, and never write adb scripts for the phone: this path carries the pressure envelope, the report clock and the path shape, and adb shell input has none of them.", inputSchema: { type: "object", properties: { steps: { type: "array", minItems: 1, maxItems: 10, items: { type: "object", properties: { type: { type: "string", enum: ["tap", "swipe", "text"] }, x: { type: "number" }, y: { type: "number" }, fromX: { type: "number" }, fromY: { type: "number" }, toX: { type: "number" }, toY: { type: "number" }, text: { type: "string" } }, required: ["type"] } }, serial: { type: "string" } }, required: ["steps"] } },
   { name: "press", description: "Press an Android navigation or keyboard key. wakeup turns the screen on and sleep turns it off.", inputSchema: { type: "object", properties: { key: { type: "string", enum: Object.keys(KEYCODES) }, serial: { type: "string" } }, required: ["key"] } },
+  { name: "phone_flow", description: "Run one of this computer's fixed phone operations in a single call, or list them. action=list shows every operation and its arguments; action=run replays one with its args and reports each step. They are plain TypeScript in server/physical/operations/ — read that file before changing a step, and add an operation by adding it there. Prefer run over tapping through the same steps by hand.", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["list", "run"] }, id: { type: "string" }, args: { type: "object" }, serial: { type: "string" }, dryRun: { type: "boolean" } }, required: ["action"] } },
 ] as const;
 
 type StepAction = PhoneStepTool | "wait";
@@ -736,6 +695,7 @@ export async function runSteps(
 async function callTool(name: string, args: Json, adb: Adb, onDevice: OnDevice, ensureClaim: EnsureClaim): Promise<ToolResult> {
   if (name === "status") {
     const available = Boolean(resolveAdbPath());
+    // A bot's driver lists only the phone that bot was given: the machine's other phones are none of its business.
     const devices = available ? await connectedDevices(adb) : [];
     return textResult(JSON.stringify({ available, devices }, null, 2));
   }
@@ -851,6 +811,9 @@ async function callToolOn(onDevice: OnDevice, unclaimed: OnDevice, serial: strin
       throw new Error("The phone could not play that batch right now");
     }
     return textResult(`Played ${normalized.length} gesture(s) through the touch encoder`);
+  }
+  if (name === "phone_flow") {
+    return textResult(await flowTool(args, { adb: runAdb, readySerial: async () => serial }));
   }
   if (name === "press") {
     const key = String(args.key ?? "").toLowerCase();

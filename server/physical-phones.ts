@@ -40,7 +40,8 @@ export type PhysicalRegistryEntry = {
   pairedAt: string;
   firstUsedAt: string;
   lastSeenAt: string;
-  boundBotId: string | null;
+  /** The bots that use this phone. One phone can drive several bots; a bot uses the first phone it is listed on. */
+  boundBotIds: string[];
   suspended?: boolean;
 };
 
@@ -98,7 +99,10 @@ function readRegistry(file: string): Registry {
         pairedAt: typeof entry.pairedAt === "string" ? entry.pairedAt : new Date(0).toISOString(),
         firstUsedAt: typeof entry.firstUsedAt === "string" ? entry.firstUsedAt : new Date(0).toISOString(),
         lastSeenAt: typeof entry.lastSeenAt === "string" ? entry.lastSeenAt : new Date(0).toISOString(),
-        boundBotId: typeof entry.boundBotId === "string" && entry.boundBotId ? entry.boundBotId : null,
+        // `boundBotId` is one bot from the older file; reading it keeps a phone the person already bound from going free.
+        boundBotIds: Array.isArray(entry.boundBotIds)
+          ? entry.boundBotIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+          : typeof entry.boundBotId === "string" && entry.boundBotId ? [entry.boundBotId] : [],
         ...(entry.suspended === true ? { suspended: true } : {}),
       });
     }
@@ -190,33 +194,53 @@ export function createPhysicalPhones(deps: PhysicalPhonesDeps = {}) {
     };
     if (entry?.label) base.label = entry.label;
     if (entry?.address) base.address = entry.address;
-    if (entry?.boundBotId) base.boundBotId = entry.boundBotId;
+    // Always present, empty when nobody uses it: the settings page draws "no bot yet" from the array, not from its absence.
+    base.boundBotIds = entry?.boundBotIds ?? [];
     if (entry?.suspended) base.suspended = true;
     if (entry?.firstUsedAt) base.firstUsedAt = entry.firstUsedAt;
     if (androidVersion) base.android = androidVersion;
     return base;
   }
 
+  /** Every phone adb can see that belongs to this computer, plus the ones remembered but not plugged in. */
+  async function list(): Promise<PhysicalPhonesAnswer> {
+    if (!adbPath()) return { available: false, reasonCode: "adb-unavailable", phones: [] };
+    const registry = readRegistry(file);
+    let seen: Device[];
+    try {
+      seen = await devices();
+    } catch (error) {
+      return { available: false, reasonCode: "adb-failed", message: error instanceof Error ? error.message : String(error), phones: [] };
+    }
+    const visible = new Map(seen.filter((device) => wanted(device, registry)).map((device) => [device.serial, device]));
+    const serials = new Set([...visible.keys(), ...registry.phones.map((entry) => entry.serial)]);
+    const phones = await Promise.all([...serials].map(async (serial) => {
+      const entry = registry.phones.find((candidate) => candidate.serial === serial);
+      const device = visible.get(serial);
+      const androidVersion = device?.state === "device" ? await androidOf(serial) : undefined;
+      return toPhone(entry, device, androidVersion);
+    }));
+    return { available: true, phones };
+  }
+
   return {
-    /** Every phone adb can see that belongs to this computer, plus the ones remembered but not plugged in. */
-    async list(): Promise<PhysicalPhonesAnswer> {
-      if (!adbPath()) return { available: false, reasonCode: "adb-unavailable", phones: [] };
-      const registry = readRegistry(file);
-      let seen: Device[];
-      try {
-        seen = await devices();
-      } catch (error) {
-        return { available: false, reasonCode: "adb-failed", message: error instanceof Error ? error.message : String(error), phones: [] };
-      }
-      const visible = new Map(seen.filter((device) => wanted(device, registry)).map((device) => [device.serial, device]));
-      const serials = new Set([...visible.keys(), ...registry.phones.map((entry) => entry.serial)]);
-      const phones = await Promise.all([...serials].map(async (serial) => {
-        const entry = registry.phones.find((candidate) => candidate.serial === serial);
-        const device = visible.get(serial);
-        const androidVersion = device?.state === "device" ? await androidOf(serial) : undefined;
-        return toPhone(entry, device, androidVersion);
-      }));
-      return { available: true, phones };
+    list,
+
+    /**
+     * Starts adb's server over and lists again.
+     *
+     * The server is the one thing between a cable and every lane: when it holds a stale handle, a phone that Windows
+     * sees on USB answers nothing, and it does so for the container lane too. Nothing else in adb reclaims that handle,
+     * so the person's own "check again" restarts it. Queued, because a restart in the middle of a pairing or a connect
+     * would answer those with a failure that has nothing to do with the phone.
+     */
+    rescan(): Promise<PhysicalPhonesAnswer> {
+      return queued(async () => {
+        await adb(["kill-server"], { timeoutMs: LIST_TIMEOUT_MS }).catch(() => undefined);
+        // A version read against the old server is the answer of a handle that no longer exists.
+        android.clear();
+        return list();
+      });
     },
 
     /** Remembers a phone adb already authorized, so the panel can show it again after a restart. */
@@ -231,7 +255,7 @@ export function createPhysicalPhones(deps: PhysicalPhonesDeps = {}) {
       const at = new Date(now()).toISOString();
       if (!existing) {
         registry.phones.push({
-          serial, link: "usb", pairedAt: at, firstUsedAt: at, lastSeenAt: at, boundBotId: null,
+          serial, link: "usb", pairedAt: at, firstUsedAt: at, lastSeenAt: at, boundBotIds: [],
         });
       } else {
         existing.link = "usb";
@@ -259,7 +283,7 @@ export function createPhysicalPhones(deps: PhysicalPhonesDeps = {}) {
           existing.address = address;
           existing.lastSeenAt = at;
         } else {
-          registry.phones.push({ serial: address, link: "wifi", address, pairedAt: at, firstUsedAt: at, lastSeenAt: at, boundBotId: null });
+          registry.phones.push({ serial: address, link: "wifi", address, pairedAt: at, firstUsedAt: at, lastSeenAt: at, boundBotIds: [] });
         }
         writeRegistry(file, registry);
         return toPhone(registry.phones.find((entry) => entry.serial === address), device, await androidOf(address));
@@ -299,25 +323,51 @@ export function createPhysicalPhones(deps: PhysicalPhonesDeps = {}) {
 
     /** The phone a bot was given, when it has one. `suspended` phones are not handed out. */
     serialFor(botId: string): string | null {
-      const entry = readRegistry(file).phones.find((candidate) => candidate.boundBotId === botId && !candidate.suspended);
+      const entry = readRegistry(file).phones.find((candidate) => candidate.boundBotIds.includes(botId) && !candidate.suspended);
       return entry?.serial ?? null;
     },
 
-    /** One phone per bot: binding a second one is refused, and the bot's previous phone is released first. */
+    /**
+     * Gives a bot a phone, or takes its phone away.
+     *
+     * A phone can drive several bots at once, so a bot is added to a phone's list and removed from it; binding a bot to a
+     * second phone is still refused by the bot's side — the lane hands one serial to the bot, and two phones would make
+     * "which one" a guess.
+     */
     async bind(botId: string, serial: string | null): Promise<void> {
       const registry = readRegistry(file);
       if (serial === null) {
-        for (const entry of registry.phones) if (entry.boundBotId === botId) entry.boundBotId = null;
+        for (const entry of registry.phones) {
+          entry.boundBotIds = entry.boundBotIds.filter((id) => id !== botId);
+        }
         writeRegistry(file, registry);
         return;
       }
       if (!isPhysicalSerial(serial)) throw new Error("That is not an Android serial");
       const target = registry.phones.find((entry) => entry.serial === serial);
       if (!target) throw new Error("That phone is not one of this computer's");
-      if (target.boundBotId && target.boundBotId !== botId) throw new Error("Another bot already uses that phone");
-      for (const entry of registry.phones) if (entry.boundBotId === botId && entry.serial !== serial) entry.boundBotId = null;
-      target.boundBotId = botId;
+      for (const entry of registry.phones) {
+        if (entry.serial !== serial) entry.boundBotIds = entry.boundBotIds.filter((id) => id !== botId);
+      }
+      target.boundBotIds = [...new Set([...target.boundBotIds, botId])];
       writeRegistry(file, registry);
+    },
+
+    /** The bots that use one phone, replaced whole: what the phone's own row in Settings applies. */
+    async bindBots(serial: string, botIds: readonly string[]): Promise<PhysicalRegistryEntry> {
+      if (!isPhysicalSerial(serial)) throw new Error("That is not an Android serial");
+      const registry = readRegistry(file);
+      const target = registry.phones.find((entry) => entry.serial === serial);
+      if (!target) throw new Error("That phone is not one of this computer's");
+      const wanted = [...new Set(botIds.filter((id) => typeof id === "string" && id.length > 0))];
+      // A bot drives one phone: it leaves every other phone as it joins this one.
+      for (const entry of registry.phones) {
+        if (entry.serial === serial) continue;
+        entry.boundBotIds = entry.boundBotIds.filter((id) => !wanted.includes(id));
+      }
+      target.boundBotIds = wanted;
+      writeRegistry(file, registry);
+      return target;
     },
 
     /** Marks a phone as flagged by the observation layer, or clears the flag. */

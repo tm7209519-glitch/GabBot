@@ -17,8 +17,8 @@ export type PhysicalPhone = {
   model: string;
   /** Android version, read once per phone and kept for ten minutes. */
   android?: string;
-  /** The one bot this phone belongs to; a second binding is refused. */
-  boundBotId?: string;
+  /** The bots that use this phone; one phone can drive several bots. */
+  boundBotIds?: string[];
   /** Set when the observation layer flagged this phone: it takes no more input until someone clears it. */
   suspended?: boolean;
   /** When this computer first drove it: a channel younger than the cooldown is not ready for a valuable account. */

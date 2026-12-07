@@ -49,7 +49,13 @@ deploy/podman/.env.*
 
 # 开发数据目录（后端 OMB_DATA_DIR 指向项目内，避免 Vite 监听 + 误提交）
 .tmp-dev-data/
+.tmp-panel-tools/
 
 # 临时验证产物（头像识别度截图、codex 临时配置）
 tmp-avatar-verify/
 omb-codex-catalog-*/
+# Dev logs and build scratch
+.tmp-server.log
+.tmp-server.log.err
+.tmp-vite.log
+.tmp-vite.log.err

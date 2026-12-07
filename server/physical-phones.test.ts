@@ -86,7 +86,34 @@ describe("createPhysicalPhones", () => {
     const answer = await phones.list();
 
     expect(answer.available).toBe(true);
-    expect(answer.phones).toEqual([{ serial: "R58M12ABCDE", link: "usb", state: "device", model: "Pixel 8", android: "14" }]);
+    expect(answer.phones).toEqual([{ serial: "R58M12ABCDE", link: "usb", state: "device", model: "Pixel 8", android: "14", boundBotIds: [] }]);
+  });
+
+  it("starts adb's server over when the person asks again, so a phone with a stale cable handle comes back", async () => {
+    const dataFile = workspace();
+    const calls: string[][] = [];
+    let listed = "";
+    const adb = async (args: string[]): Promise<Buffer> => {
+      calls.push(args);
+      if (args[0] === "kill-server") {
+        listed = CABLE;
+        return Buffer.alloc(0);
+      }
+      if (args[0] === "devices") return Buffer.from(`List of devices attached\n${listed}\n`);
+      if (args[0] === "-s") return Buffer.from("14\n");
+      return Buffer.alloc(0);
+    };
+    const phones = createPhysicalPhones({ dataFile, adb, adbPath: () => "/usr/bin/adb" });
+
+    expect((await phones.list()).phones).toEqual([]);
+
+    const answer = await phones.rescan();
+
+    expect(calls.map((args) => args[0])).toEqual(["devices", "kill-server", "devices", "-s"]);
+    expect(answer).toEqual({
+      available: true,
+      phones: [{ serial: "R58M12ABCDE", link: "usb", state: "device", model: "Pixel 8", android: "14", boundBotIds: [] }],
+    });
   });
 
   it("says adb is missing rather than reporting no phones", async () => {
@@ -115,7 +142,7 @@ describe("createPhysicalPhones", () => {
     const away = createPhysicalPhones({ dataFile, adb: fakeAdb({ devices: "" }).adb, adbPath: () => "/usr/bin/adb" });
     expect((await away.list()).phones).toEqual([{
       serial: "192.168.1.23:37123", link: "wifi", address: "192.168.1.23:37123", state: "offline", model: "Android phone",
-      firstUsedAt: new Date(0).toISOString(),
+      firstUsedAt: new Date(0).toISOString(), boundBotIds: [],
     }]);
   });
 
@@ -153,17 +180,59 @@ describe("createPhysicalPhones", () => {
     await expect(locked.adopt("R58M12ABCDE")).rejects.toThrow("Allow USB debugging");
   });
 
-  it("keeps one phone per bot, and refuses a phone another bot owns", async () => {
+  it("lets several bots use one phone, and one bot use only one phone", async () => {
     const dataFile = workspace();
     const phones = createPhysicalPhones({ dataFile, adb: fakeAdb({ devices: CABLE }).adb, adbPath: () => "/usr/bin/adb", now: () => 0 });
     await phones.adopt("R58M12ABCDE");
 
     await phones.bind("bot-7", "R58M12ABCDE");
+    await phones.bind("bot-8", "R58M12ABCDE");
     expect(phones.serialFor("bot-7")).toBe("R58M12ABCDE");
-    await expect(phones.bind("bot-8", "R58M12ABCDE")).rejects.toThrow("Another bot already uses that phone");
+    expect(phones.serialFor("bot-8")).toBe("R58M12ABCDE");
+    expect((await phones.list()).phones[0]?.boundBotIds).toEqual(["bot-7", "bot-8"]);
 
     await phones.bind("bot-7", null);
     expect(phones.serialFor("bot-7")).toBeNull();
+    expect(phones.serialFor("bot-8")).toBe("R58M12ABCDE");
+  });
+
+  it("moves a bot off its old phone when it joins a new one", async () => {
+    const dataFile = workspace();
+    const two = `${CABLE}\nR58M99ZZZZZ device usb:1-2 product:panther model:Pixel_8 device:panther transport_id:2`;
+    const phones = createPhysicalPhones({ dataFile, adb: fakeAdb({ devices: two }).adb, adbPath: () => "/usr/bin/adb", now: () => 0 });
+    await phones.adopt("R58M12ABCDE");
+    await phones.adopt("R58M99ZZZZZ");
+    await phones.bind("bot-7", "R58M12ABCDE");
+    await phones.bind("bot-7", "R58M99ZZZZZ");
+
+    expect(phones.serialFor("bot-7")).toBe("R58M99ZZZZZ");
+    const bySerial = new Map((await phones.list()).phones.map((phone) => [phone.serial, phone.boundBotIds]));
+    expect(bySerial.get("R58M12ABCDE")).toEqual([]);
+    expect(bySerial.get("R58M99ZZZZZ")).toEqual(["bot-7"]);
+  });
+
+  it("replaces a phone's whole bot list in one call", async () => {
+    const dataFile = workspace();
+    const phones = createPhysicalPhones({ dataFile, adb: fakeAdb({ devices: CABLE }).adb, adbPath: () => "/usr/bin/adb", now: () => 0 });
+    await phones.adopt("R58M12ABCDE");
+    await phones.bindBots("R58M12ABCDE", ["bot-7", "bot-8"]);
+    expect((await phones.list()).phones[0]?.boundBotIds).toEqual(["bot-7", "bot-8"]);
+
+    await phones.bindBots("R58M12ABCDE", ["bot-8"]);
+    expect(phones.serialFor("bot-7")).toBeNull();
+    expect(phones.serialFor("bot-8")).toBe("R58M12ABCDE");
+  });
+
+  it("reads a file written before a phone took several bots", async () => {
+    const dataFile = workspace();
+    const at = new Date(0).toISOString();
+    writeFileSync(dataFile, JSON.stringify({
+      phones: [{ serial: "R58M12ABCDE", link: "usb", pairedAt: at, firstUsedAt: at, lastSeenAt: at, boundBotId: "bot-7" }],
+    }));
+    const phones = createPhysicalPhones({ dataFile, adb: fakeAdb({ devices: CABLE }).adb, adbPath: () => "/usr/bin/adb", now: () => 0 });
+
+    expect(phones.serialFor("bot-7")).toBe("R58M12ABCDE");
+    expect((await phones.list()).phones[0]?.boundBotIds).toEqual(["bot-7"]);
   });
 
   it("does not hand out a suspended phone", async () => {

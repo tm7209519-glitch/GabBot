@@ -23,7 +23,13 @@ export function serverArgs(scid: number): string[] {
     "audio=false",
     "control=true",
     "send_device_meta=false",
-    "clipboard_autosync=false",
+    // The phone's clipboard is the only path that carries UTF-8 text in one call: SET_CLIPBOARD with paste needs this
+    // on, and with it off scrcpy ignored the message entirely (measured: the clipboard stayed empty). The device
+    // syncing its clipboard back is harmless — this lane never reads it.
+    "clipboard_autosync=true",
+    // A flow that pauses between screens must not let the phone doze off mid-run: taps on a sleeping screen land
+    // nowhere, and the read-back focus is null, which earlier versions mistook for a lock screen.
+    "stay_awake=true",
     "power_on=false",
     "max_size=1280",
     "max_fps=30",
@@ -37,6 +43,8 @@ export const KEYCODES = {
   home: 3,
   recent: 187,
   enter: 66,
+  // Commits the first IME candidate, which is how a pinyin search box becomes the name it spells.
+  space: 62,
   delete: 67,
   tab: 61,
   up: 19,
@@ -103,10 +111,13 @@ export const control = {
 
   /** Replaces the phone's clipboard with `text` and pastes it. */
   paste(text: string): Buffer {
-    // Bytes 1 to 8 are a sequence number: scrcpy acknowledges only one other than 0.
+    // scrcpy 5.0.1: [type(1)][copy_key(1)][sequence(8)][length(4)][text]. copy_key is 1 to paste after setting;
+    // the old code put PASTE at head[9], which is the last byte of the sequence number, so the sequence read as 1
+    // and the paste flag itself stayed 0 — text was set on the clipboard and never typed anywhere.
     const head = Buffer.alloc(10);
     head[0] = SET_CLIPBOARD;
-    head[9] = PASTE;
+    head[1] = PASTE;
+    head.writeBigUInt64BE(1n, 2);
     return withText(head, text);
   },
 };

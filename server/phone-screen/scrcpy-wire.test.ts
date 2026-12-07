@@ -20,7 +20,7 @@ describe("the scrcpy server this client is written for", () => {
     });
   });
 
-  it("starts with a control socket, without waking the phone, syncing its clipboard or logging below errors", () => {
+  it("starts with a control socket, without waking the phone, logging below errors, and with its clipboard enabled so text can be pasted", () => {
     expect(serverArgs(0x1a2b3c)).toEqual([
       "5.0.1",
       "scid=001a2b3c",
@@ -29,7 +29,10 @@ describe("the scrcpy server this client is written for", () => {
       "audio=false",
       "control=true",
       "send_device_meta=false",
-      "clipboard_autosync=false",
+      "clipboard_autosync=true",
+      // While a session is connected the screen stays on: a flow that pauses between screens would otherwise tap a
+      // sleeping phone, and its read-back focus is null.
+      "stay_awake=true",
       "power_on=false",
       "max_size=1280",
       "max_fps=30",
@@ -49,7 +52,6 @@ describe("control messages", () => {
   const sent = (message: Buffer) => message.toString("hex");
   const fields = (...parts: string[]) => parts.join("");
   const ascii = (text: string) => Buffer.from(text, "latin1").toString("hex");
-  const NO_SEQUENCE = "0000000000000000";
 
   it.each([
     ["down", "00", "ffff"],
@@ -90,25 +92,25 @@ describe("control messages", () => {
   });
 
   it("builds a clipboard to set and paste", () => {
-    // test_serialize_set_clipboard, with sequence 0102030405060708.
-    expect(sent(control.paste("hello, world!"))).toBe(fields("09", NO_SEQUENCE, "01", "0000000d", ascii("hello, world!")));
+    // test_serialize_set_clipboard: type 9, copy_key 1 (paste), sequence 1, then the length and the bytes.
+    expect(sent(control.paste("hello, world!"))).toBe(fields("09", "01", "0000000000000001", "0000000d", ascii("hello, world!")));
   });
 
   it.each([
     ["injects", "letters", "abc", fields("01", "00000003", "616263")],
     ["injects", "the first and the last printable character", " ~", fields("01", "00000002", "207e")],
     ["injects", "300 bytes", "a".repeat(300), fields("01", "0000012c", "61".repeat(300))],
-    ["pastes", "301 bytes", "a".repeat(301), fields("09", NO_SEQUENCE, "01", "0000012d", "61".repeat(301))],
-    ["pastes", "Chinese", "你好", fields("09", NO_SEQUENCE, "01", "00000006", "e4bda0e5a5bd")],
-    ["pastes", "a tab", "a\tb", fields("09", NO_SEQUENCE, "01", "00000003", "610962")],
-    ["pastes", "the character after the last printable one", "\x7f", fields("09", NO_SEQUENCE, "01", "00000001", "7f")],
-    ["pastes", "the character before the first printable one", "\x1f", fields("09", NO_SEQUENCE, "01", "00000001", "1f")],
+    ["pastes", "301 bytes", "a".repeat(301), fields("09", "01", "0000000000000001", "0000012d", "61".repeat(301))],
+    ["pastes", "Chinese", "你好", fields("09", "01", "0000000000000001", "00000006", "e4bda0e5a5bd")],
+    ["pastes", "a tab", "a\tb", fields("09", "01", "0000000000000001", "00000003", "610962")],
+    ["pastes", "the character after the last printable one", "\x7f", fields("09", "01", "0000000000000001", "00000001", "7f")],
+    ["pastes", "the character before the first printable one", "\x1f", fields("09", "01", "0000000000000001", "00000001", "1f")],
   ])("%s %s", (_how, _what, text, message) => {
     expect(sent(textMessage(text))).toBe(message);
   });
 
   it("knows the Android key codes of the phone panel's keys, and no others", () => {
-    expect(KEYCODES).toEqual({ back: 4, home: 3, recent: 187, enter: 66, delete: 67, tab: 61, up: 19, down: 20, left: 21, right: 22, wakeup: 224 });
+    expect(KEYCODES).toEqual({ back: 4, home: 3, recent: 187, enter: 66, space: 62, delete: 67, tab: 61, up: 19, down: 20, left: 21, right: 22, wakeup: 224 });
   });
 });
 

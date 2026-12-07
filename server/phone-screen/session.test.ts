@@ -16,6 +16,8 @@ const SERIAL = "PHONE1";
 const deviceDir = (scid: string | undefined) => `/data/local/tmp/openmausbot-scrcpy-${scid}`;
 const deviceJar = (scid: string | undefined) => `${deviceDir(scid)}/scrcpy-server.jar`;
 const removal = (scid: string | undefined) => ["-s", SERIAL, "shell", "rm", "-rf", deviceDir(scid)];
+/** What end() sends when the forward it kept for the session's life is reclaimed. */
+const unforward = (port: number) => ["-s", SERIAL, "forward", "--remove", `tcp:${port}`];
 
 const isRunning = (pid: number) => {
   try {
@@ -110,13 +112,13 @@ describe("openPhoneSession", () => {
       ["-s", SERIAL, "push", phone.deps.serverFile, deviceJar(scid)],
       ["-s", SERIAL, "forward", "tcp:0", `localabstract:scrcpy_${scid}`],
       ["-s", SERIAL, "shell", `CLASSPATH=${deviceJar(scid)}`, "app_process", "/", "com.genymobile.scrcpy.Server", ...serverArgs(Number.parseInt(scid, 16))],
-      ["-s", SERIAL, "forward", "--remove", `tcp:${phone.port()}`],
     ]);
+    // The forward stays for the session's life, so the control connection scrcpy accepts late is never dropped.
     expect(isRunning(phone.serverPid())).toBe(true);
 
     await session.close();
 
-    expect(phone.calls().slice(started.length)).toEqual([removal(scid)]);
+    expect(phone.calls().slice(started.length)).toEqual([unforward(phone.port()), removal(scid)]);
     expect(isRunning(phone.serverPid())).toBe(false);
     await expect(session.closed).resolves.toBe("closed");
   });
@@ -192,7 +194,11 @@ describe("openPhoneSession", () => {
 
       await first.close();
 
-      expect(phone.calls().slice(started.length)).toEqual([removal(firstScid)]);
+      // Closing one session reclaims that session's own forward, whichever port it was: the other session's stays.
+      const forwards = phone.calls().slice(started.length).filter((call) => call[2] === "forward");
+      expect(forwards).toHaveLength(1);
+      expect(forwards[0]).toEqual(["-s", SERIAL, "forward", "--remove", forwards[0]![4]!]);
+      expect(phone.calls().slice(started.length).at(-1)).toEqual(removal(firstScid));
     } finally {
       await first.close();
     }

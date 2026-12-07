@@ -165,8 +165,9 @@ export async function openPhoneSession(deps: PhoneSessionDeps, serial: string): 
     });
     controlSocket.once("close", () => void end("server-exit"));
     controlSocket.resume();
-    await adb("forward", "--remove", `tcp:${forwardedPort}`);
-    forwardedPort = undefined;
+    // The forward stays for the session's life. scrcpy accepts its control connection a moment after the video's first
+    // byte, and removing the forward in that window drops the queued connection: touches and pastes then go into a
+    // socket the phone never took while the video plays on. `end()` reclaims the port.
   } catch (error) {
     const cause: unknown = starting.signal.aborted ? starting.signal.reason : error;
     await end("closed");
