@@ -25,11 +25,10 @@ export interface TeamMapSurfaceDeps {
   bot(botId: string): BotRecord | null | undefined;
   messages(threadId: string): readonly Message[];
   botHasActiveTurn(botId: string): boolean;
-  /** A bot's own container; absent on a machine that never ran one. */
-  androidPhones: {
-    serialOf(botId: string): string;
-    state(botId: string): Promise<{ ready: boolean } | null>;
-  };
+  /** The real phone bound to this bot; empty when none is bound. */
+  phoneFor(botId: string): string;
+  /** Whether that phone is answering adb right now. */
+  phoneReady(serial: string): Promise<boolean>;
   /** Where this bot's browser is, if it has one right now. */
   botBrowserTarget(bot: BotRecord, threadId: string): Promise<BrowserSurfaceTarget | null>;
   /** The newest frame the browser lane already holds, or a fresh capture through the same lane. */
@@ -61,12 +60,17 @@ export function createTeamMapSurfaces(deps: TeamMapSurfaceDeps): TeamMapSurfaces
         const status = await containerComputerStatus(undefined, undefined, perBotLocalVmTarget(bot.id)).catch(() => null);
         if (status?.container === "running") rows.push({ botId: bot.id, key: `vm:${bot.id}`, surface: "computer" });
       }
-      // A surface counts while this turn is working on it, which the turn's own tool calls say.
+      // A surface counts while this turn is working on it, which the turn's own tool calls say — and only while it can
+      // actually be shown: a bot that used the browser earlier in the turn and closed it since would otherwise keep a
+      // card with nothing behind it.
       const tools = turnToolNames(deps.messages(bot.threadId));
-      if (operatingBrowser(tools)) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
-      if (operatingPhone(tools) && deps.androidPhones.serialOf(bot.id)) {
-        const phone = await deps.androidPhones.state(bot.id).catch(() => null);
-        if (phone?.ready) rows.push({ botId: bot.id, key: `phone:${bot.id}`, surface: "phone" });
+      if (operatingBrowser(tools)) {
+        const target = await deps.botBrowserTarget(bot, bot.threadId).catch(() => null);
+        if (target) rows.push({ botId: bot.id, key: `browser:${bot.id}`, surface: "browser" });
+      }
+      const boundPhone = deps.phoneFor(bot.id);
+      if (operatingPhone(tools) && boundPhone) {
+        if (await deps.phoneReady(boundPhone).catch(() => false)) rows.push({ botId: bot.id, key: `phone:${bot.id}`, surface: "phone" });
       }
     }
     return rows;
@@ -85,7 +89,7 @@ export function createTeamMapSurfaces(deps: TeamMapSurfaceDeps): TeamMapSurfaces
       return { data: frame.png, mime: frame.format === "jpeg" ? "image/jpeg" : "image/png" };
     }
     if (kind === "phone") {
-      const serial = deps.androidPhones.serialOf(botId);
+      const serial = deps.phoneFor(botId);
       if (!serial) throw new Error("this bot has no phone");
       return { data: (await deps.phoneShot(serial)).toString("base64"), mime: "image/png" };
     }

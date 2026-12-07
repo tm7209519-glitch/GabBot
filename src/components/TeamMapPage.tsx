@@ -13,6 +13,8 @@ import {
   type TeamMapSnapshot,
 } from "@/lib/team-map";
 import { cn } from "@/lib/cn";
+import { writeComputerPanelView } from "@/lib/computer-panel-view";
+import { mapCardTarget } from "@/lib/map-card-target";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { placeOffered } from "@/lib/place";
@@ -29,8 +31,8 @@ import { openBotSettings } from "./bot-panel/panel-link";
 import type { TeamComputer } from "../../shared/team-computer";
 
 export function EdgeRow({ edge, bots }: { edge: TeamMapEdge; bots: Bot[] }) {
-  const { state, dispatch } = useStore();
   const showThreads = useShowThreads();
+  const { state, dispatch } = useStore();
   const source = bots.find((bot) => bot.id === edge.sourceBotId);
   const target = bots.find((bot) => bot.id === edge.targetBotId);
   if (!source || !target) return null;
@@ -401,7 +403,15 @@ export function TeamMapPage() {
         liveEdges={liveEdges}
         onComputer={(bot) => openBotSettings(dispatch, "access", { botId: bot.id })}
         computers={showComputers && computersChoiceLoaded && !remoteClient ? mapComputers.computers : undefined} computerFrames={mapComputers.frames}
-        onOpenComputer={(computer) => computer.kind === "team" ? setComputersOpen(true) : dispatch({ type: "toggleComputer", open: true, botId: computer.id })}
+        onOpenComputer={(computer) => {
+          if (computer.kind === "team") { setComputersOpen(true); return; }
+          const target = mapCardTarget(computer);
+          // The conversation card is the chat itself, so it asks for no panel.
+          if (!target.view) { dispatch({ type: "peekConversation", botId: target.botId }); return; }
+          // Remembered as well as asked for: the panel may be opening for the first time with this bot.
+          writeComputerPanelView(target.botId, target.view);
+          dispatch({ type: "toggleComputer", open: true, botId: target.botId, view: target.view });
+        }}
         teamComputers={Object.fromEntries(computers.filter((computer) => computer.section !== null).map((computer) => [computer.section!, { name: computer.name, state: computer.state }]))}
         onTeamComputer={() => setComputersOpen(true)}
         onComputerDrop={(id, section) => { if (!remoteClient) { setComputersOpen(true); setComputerDrop({ id, section }); } }}
