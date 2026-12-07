@@ -18,8 +18,10 @@ import { evaluateConnectorTools } from "../connector-verdict.ts";
 import type { DecisionRow } from "../decision-log.ts";
 import type { ProviderAdapter } from "../contracts.ts";
 import { createReadAndDraft, type ReadAndDraftDeps } from "../read-and-draft.ts";
+import { heldRoutineOf, routineWhereOf } from "../routine-list.ts";
 import type { Routine, RoutineChecks, RoutineManager, RoutineRun } from "../routines.ts";
 import type { BotRecord, Store } from "../store.ts";
+import type { ModelSelection } from "../../shared/wire.ts";
 import { deciderEnabled, type Decider } from "../decider/index.ts";
 import type { Extractor } from "../extractor/index.ts";
 import { createBrief, type BriefDeps, type MorningDeps } from "./brief.ts";
@@ -56,8 +58,10 @@ export interface ProactiveDeps {
   cfg: AppConfig;
   composio: {
     configured(cfg: AppConfig): boolean;
-    connectedServices(cfg: AppConfig): Promise<Record<string, { connected: boolean; accounts?: ReadonlyArray<{ id: string; status: string }> }>>;
+    connectedServices(cfg: AppConfig): Promise<Record<string, { connected: boolean; pending?: boolean; accounts?: ReadonlyArray<{ id: string; status: string }> }>>;
     relayMcp(cfg: AppConfig, payload: never, transportSessionId?: string, beforeSend?: () => void, signal?: AbortSignal): Promise<{ status: number; bytes: Uint8Array; transportSessionId?: string }>;
+    connectionChanges?(): number;
+    connectionStartedAt?(): number | null;
   };
   registry: { get(instanceId: string): { driverKind: string; adapter: ProviderAdapter } | null | undefined };
   dataDir: string;
@@ -68,6 +72,8 @@ export interface ProactiveDeps {
   /** Any Cloud (a Cloud home included): the add-a-key suggestion is never shown there. */
   cloud?: boolean;
   routines(): RoutineManager | null;
+  /** The model a routine's next run works on when it is not the bot's own (a continued conversation's, or the routine's own). */
+  routineModel?: (routine: Routine) => ModelSelection | undefined;
   mainThread: BriefDeps["mainThread"];
   threadBusy: BriefDeps["threadBusy"];
   notify(notification: Notification | null): void;
@@ -96,7 +102,7 @@ export function createProactive(deps: ProactiveDeps) {
     connected: async () => {
       if (!composio.configured(cfg)) return null;
       const services = await composio.connectedServices(cfg);
-      return Object.fromEntries(READ_APPS.map((app) => [app, services[app]?.connected === true])) as Record<ReadApp, boolean>;
+      return Object.fromEntries(READ_APPS.map((app) => [app, services[app]?.connected === true || (services[app]?.pending === true && "pending")])) as Record<ReadApp, boolean | "pending">;
     },
     // Several accounts of one app: read the newest active one, as Composio refuses a read that names none. A bot limited
     // to some accounts reads one of those, named even when it is the app's only one; with none of them active the read
@@ -130,16 +136,17 @@ export function createProactive(deps: ProactiveDeps) {
     const account = accountLimit(bot.connectorScopes, app)?.[0];
     return connectorAccessDecision(bot.connectorScopes, [{ slug, ...(account ? { account } : {}) }], [...READ_APPS]).ok && evaluateConnectorTools([slug], bot.connectorTools, [...READ_APPS]).allowed;
   }
-  const fenced = (botId: string): boolean => {
-    const bot = store.bot(botId);
-    return Boolean(bot && FENCED_ENGINES.has(deps.registry.get(bot.modelSelection.instanceId)?.driverKind ?? ""));
+  const fenced = (routine: Routine): boolean => {
+    const bot = store.bot(routine.botId);
+    const selection = bot && (deps.routineModel?.(routine) ?? bot.modelSelection);
+    return Boolean(selection && FENCED_ENGINES.has(deps.registry.get(selection.instanceId)?.driverKind ?? ""));
   };
   const runs = (): RoutineRun[] => [...(deps.routines()?.listRuns() ?? [])].reverse();
   const owner = () => proactiveOwner(store);
   /** The owner's briefing routine is on: pausing or deleting it switches the brief off. */
   const watching = (): boolean => {
     const bot = owner();
-    return Boolean(bot && deps.routines()?.listRoutines().some((routine) => routine.botId === bot.id && routine.deliver === "brief" && routine.enabled));
+    return Boolean(bot && routineWhereOf(deps.routines(), (routine) => routine.botId === bot.id && routine.deliver === "brief" && routine.enabled));
   };
 
   const brief = createBrief({
@@ -168,13 +175,17 @@ export function createProactive(deps: ProactiveDeps) {
       if (found.gmail) suggestion.consider({ gmailConnected: found.gmail.connected, ...(found.gmail.address ? { inbox: found.gmail.address } : {}) });
     },
     ...(inbox ? { inbox } : {}),
+    ...(composio.connectionChanges ? { connectionChanges: composio.connectionChanges } : {}),
+    ...(composio.connectionStartedAt ? { connectionStartedAt: composio.connectionStartedAt } : {}),
     sorted: (routineId, count) => {
-      if (deps.routines()?.listRoutines().find((routine) => routine.id === routineId)?.botId === owner()?.id) deps.counted?.("sorted", count);
+      if (heldRoutineOf(deps.routines(), routineId)?.botId === owner()?.id) deps.counted?.("sorted", count);
     },
   });
   /** One brief, the main agent's: a briefing routine of any other bot finds nothing to do. */
+  const readsNothing = (routine: Routine): boolean => deps.team || (routine.deliver === "brief" && routine.botId !== owner()?.id);
   const routineChecks: RoutineChecks = {
-    check: (routine, context) => (deps.team || (routine.deliver === "brief" && routine.botId !== owner()?.id) ? Promise.resolve({}) : checks.check(routine, context)),
+    check: (routine, context) => (readsNothing(routine) ? Promise.resolve({}) : checks.check(routine, context)),
+    sleepReads: (routine) => (readsNothing(routine) ? "nothing" : checks.sleepReads(routine)),
     release: checks.release,
     settled: (run) => {
       checks.settled(run);

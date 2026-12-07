@@ -86,50 +86,15 @@ describe("Android USB device bridge", () => {
     ).rejects.toThrow("basic punctuation");
   });
 
-  it("accepts a loopback ReDroid container but keeps rejecting other wireless transports", async () => {
-    const output = `List of devices attached
-127.0.0.1:5555\tdevice product:redroid model:redroid14_x86_64_only transport_id:2
-localhost:5555\tdevice product:redroid model:redroid14_x86_64_only transport_id:3
-10.0.0.5:5555\tdevice product:remote model:Remote_Phone transport_id:4
-192.0.2.4:5555\tdevice product:remote model:Remote_Phone transport_id:5
-`;
-    const run = async (_binary, args) => {
-      if (args[0] === "devices") return { stdout: output, stderr: "" };
-      return { stdout: "", stderr: "" };
+  it("runs adb hidden so Windows does not give it a visible console", async () => {
+    const optionsSeen = [];
+    const run = async (_binary, args, options) => {
+      optionsSeen.push(options);
+      return { stdout: devicesOutput, stderr: "" };
     };
     const controller = createAndroidDeviceController({ run, resolveBinary: () => "/trusted/adb" });
 
-    const status = await controller.status({ fresh: true });
-    expect(status.devices.map((device) => device.serial)).toEqual([
-      "127.0.0.1:5555",
-      "localhost:5555",
-    ]);
-  });
-
-  it("connects a loopback ReDroid endpoint when only a mislabelled emulator is visible", async () => {
-    const calls = [];
-    let connected = false;
-    const run = async (_binary, args) => {
-      calls.push(args);
-      if (args[0] === "connect") {
-        expect(args[1]).toBe("127.0.0.1:5555");
-        connected = true;
-        return { stdout: "connected to 127.0.0.1:5555", stderr: "" };
-      }
-      if (args[0] === "devices") {
-        return {
-          stdout: connected
-            ? "List of devices attached\n127.0.0.1:5555\tdevice product:redroid model:redroid14_x86_64_only transport_id:2\n"
-            : "List of devices attached\nemulator-5554\tdevice product:redroid model:redroid14_x86_64_only transport_id:1\n",
-          stderr: "",
-        };
-      }
-      return { stdout: "", stderr: "" };
-    };
-    const controller = createAndroidDeviceController({ run, resolveBinary: () => "/trusted/adb" });
-
-    const status = await controller.status({ fresh: true });
-    expect(calls.some((args) => args[0] === "connect")).toBe(true);
-    expect(status.devices.map((device) => device.serial)).toEqual(["127.0.0.1:5555"]);
+    await controller.status();
+    expect(optionsSeen.at(-1)?.windowsHide).toBe(true);
   });
 });

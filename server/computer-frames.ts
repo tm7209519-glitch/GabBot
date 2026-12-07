@@ -117,11 +117,11 @@ export function createComputerFrames(options: ComputerFramesOptions) {
         }
       } catch {
         available = false;
-      } finally {
-        listedAt = now();
-        listing = null;
       }
-    })();
+    })().finally(() => {
+      listedAt = now();
+      listing = null;
+    });
     return listing;
   }
 

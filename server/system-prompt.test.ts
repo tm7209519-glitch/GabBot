@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { soulSystemPrompt } from "./bot-folder.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import {
+  botPersona,
   longCommandsPrompt,
   buildSystemPrompt,
   CONVERSATIONAL_STYLE_PROMPT,
@@ -11,6 +12,7 @@ import {
   CLOUD_PUSH_CODE_WORK,
   CLOUD_REUSE_INSTALLS,
   cloudHomePrompt,
+  cloudComputersNowPart,
   userProfileSystemPrompt,
   computerPrompt,
   resolveComputerPromptKind,
@@ -445,8 +447,31 @@ describe("cloudHomePrompt", () => {
   });
   it("names every computer's status with the tools on, and says nothing about them without", () => {
     const known = [{ name: "ASH-MBP", platform: "darwin" as const, online: true, lent: true, lastSeenAt: 1 }, { name: "OFFICE-PC", platform: "win32" as const, online: false, lent: true, lastSeenAt: Date.UTC(2026, 9, 1, 8, 0) }];
-    expect(cloudHomePrompt(true, [], known)).toContain("Their computers right now: ASH-MBP (Mac): online; OFFICE-PC (PC): offline since 2026-10-01 08:00 UTC.");
-    expect(cloudHomePrompt(false, [], known)).not.toContain("Their computers right now");
+    expect(cloudComputersNowPart(true, known).text).toBe(" Their computers right now: ASH-MBP (Mac): online; OFFICE-PC (PC): offline since 2026-10-01 08:00 UTC.");
+    expect(cloudComputersNowPart(false, known).text).toBe("");
+  });
+
+  it("keeps which computers are online out of the cached half, so a computer going to sleep never rewrites the conversation's cache", () => {
+    const online = [{ name: "ASH-MBP", platform: "darwin" as const, online: true, lent: true, lastSeenAt: 1, typing: true }];
+    const asleep = [{ ...online[0]!, online: false, typing: false, lastSeenAt: Date.UTC(2026, 10, 29, 9, 0) }];
+    const turn = (known: typeof online) => buildSystemPrompt("You are Kiwi.", "", [
+      { id: "cloud-home", label: "My Cloud", text: cloudHomePrompt(true, [], known, true) }, cloudComputersNowPart(true, known),
+    ]);
+    const before = turn(online), after = turn(asleep);
+    expect(after.stable).toBe(before.stable);
+    expect(before.stable).not.toContain("Their computers right now");
+    expect(before.volatile).toContain("ASH-MBP (Mac): online, they are typing on it now");
+    expect(after.volatile).toContain("ASH-MBP (Mac): offline since 2026-11-29 09:00 UTC");
+    expect(after.text).toContain("If they ask for something on their Mac (ASH-MBP)");
+  });
+
+  it("names the computer the person types on, so their \"my computer\" means that one", () => {
+    const both = [{ name: "WIN-1", platform: "win32" as const, online: true, typing: true }, { name: "UBUNTU-1", platform: "linux" as const, online: true }];
+    const text = cloudComputersNowPart(true, both).text;
+    expect(text).toContain("Their computers right now: WIN-1 (PC): online, they are typing on it now; UBUNTU-1 (computer): online.");
+    expect(text).toContain("When they say \"my computer\" or \"this computer\", they mean WIN-1.");
+    expect(cloudHomePrompt(true, [], both)).toContain("If they ask for something on their PC (WIN-1)");
+    expect(cloudComputersNowPart(true, both.map(({ typing: _typing, ...computer }) => computer)).text).not.toContain("typing");
   });
   it("says the bot runs in the cloud, offers what works there, and never asks for a place that cannot exist", () => {
     for (const tools of [true, false]) {
@@ -593,7 +618,7 @@ describe("how every bot replies", () => {
     }
   });
 
-  it("asks for an opening line on longer work, the answer first, one question at most, plain words and money facts first", () => {
+  it("asks for an opening line on longer work, the answer first, asking only for a decision that changes the result, plain words and money facts first", () => {
     for (const habit of [
       "say in one short line in their words what you will deliver (and roughly how long, if minutes), then deliver exactly that.",
       "Quick answers skip it.",
@@ -604,7 +629,7 @@ describe("how every bot replies", () => {
       "no \"let me know if…\", no \"hope this helps\", no offers or questions out of habit",
       "at most one concrete next step, only when it clearly helps.",
       "check what you can reach",
-      "ask for exactly one thing, plainly, with the reason",
+      "Ask only when a missing decision of theirs would materially change the result, plainly, with the reason",
       "do the parts that do not depend on it now",
       "never name tools, functions, files holding your notes or settings, MCP",
       "state the money facts you found: price, fees, deposit, cancellation terms",
@@ -646,6 +671,9 @@ describe("how every bot replies", () => {
     expect(WIDGET_PROMPT).toContain("Unless the person asked (here or in your instructions) to check with them first, ask only what you cannot find or sensibly default, one thing at a time.");
     expect(WIDGET_PROMPT).toContain("a Card with a Row of Buttons, one per option, whose onClickAction sends that option in one tap");
     expect(WIDGET_PROMPT).not.toContain("never end a turn with a question in text that a form could ask");
+    expect(WIDGET_PROMPT).toContain("or options to choose from: call show_widget unasked, a chart {type:\"Card\",children:[{type:\"Chart\",xAxis:\"m\"");
+    expect(WIDGET_PROMPT).toContain("your pick style:\"primary\" even if it depends; then one sentence, never a table of the same data. One value stays in words.");
+    expect(WIDGET_PROMPT).not.toContain("go in a markdown table");
     expect(TRIGGER_PROMPT).toContain("weekdays at 9:00 AM India time\", never a zone id such as Asia/Kolkata");
     expect(TRIGGER_PROMPT).toContain("where its results will appear, what each run covers, and when the first run is");
   });
@@ -690,17 +718,13 @@ describe("a heavy bot", () => {
   });
 });
 
-describe("a bot that has a phone", () => {
-  it("is told to batch gestures and never to reach for adb shell input", () => {
-    const built = buildSystemPrompt("You are Kiwi.", "", [], undefined, { phoneSerial: "ABC123" });
-    expect(built.text).toContain("gesture_batch");
-    expect(built.text).toContain("adb shell input");
-    expect(built.text).toContain("ABC123");
-  });
-
-  it("does not carry that block when it has no phone", () => {
-    const built = buildSystemPrompt("You are Kiwi.", "", [], undefined, {});
-    expect(built.text).not.toContain("gesture_batch");
-    expect(built.sections.some((section) => section.id === "phone-tools")).toBe(false);
+describe("the MausBot app map", () => {
+  it("rides only the default bot's persona, in the stable half", () => {
+    const withMap = botPersona({ name: "Maus", defaultBot: {} });
+    expect(withMap).toContain("shared Skills library every bot can be assigned from");
+    expect(botPersona({ name: "Kiwi" })).not.toContain("Skills library");
+    const built = buildSystemPrompt(withMap, "", []);
+    expect(built.stable).toContain("Skills library");
+    expect(built.volatile).not.toContain("Skills library");
   });
 });

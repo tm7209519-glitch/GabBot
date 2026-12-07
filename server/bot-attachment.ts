@@ -13,9 +13,11 @@ import {
   extensionForMime,
   FILE_MAX_BYTES,
   IMAGE_MAX_BYTES,
+  sanitizeSharedFileName,
   saveFile,
   saveImage,
 } from "./attachments.ts";
+import { codeExtensionOf, isCodeName } from "./code-files.ts";
 import { mimeFor, openFileSavedSince, openMessageFile, referencedPathIdentity, type OpenedMessageFile } from "./message-file.ts";
 import type { ConversationAttachment } from "./conversation-attachments.ts";
 import type { Message } from "./store.ts";
@@ -25,7 +27,10 @@ export type BotAttachment = NonNullable<Message["attachments"]>[number];
 export const ATTACH_SUPPORTED_TYPES =
   "images (png, jpg, gif, webp), video (mp4, webm, mov), audio (mp3, m4a, aac, wav, ogg, opus, flac), " +
   "pdf, Word/Excel/PowerPoint and OpenDocument files, csv, tsv, txt, md, json, rtf, " +
+  "code and config files (ts, tsx, js, jsx, py, go, rs, java, c, cpp, css, sql, sh, yaml, toml and the like), " +
   "and archives (zip, rar, 7z, tar, gz, tgz, bz2, xz)";
+
+const CODE_MIME = "text/plain; charset=utf-8";
 
 function statusError(status: number, message: string): Error & { status: number } {
   return Object.assign(new Error(message), { status });
@@ -165,16 +170,32 @@ export interface SavedBotAttachment {
   fresh?: boolean;
 }
 
-export async function saveBotAttachment(input: SaveBotAttachmentInput): Promise<SavedBotAttachment> {
+/** Opens a file only from the places a bot may send from: its roots (VM workspace first), its inbox, this conversation's attachments. */
+async function openBotFile(input: Omit<SaveBotAttachmentInput, "name" | "byContent">): Promise<OpenedMessageFile> {
   const requested = input.path.trim();
   if (!requested) throw statusError(400, "path is required");
   const guestHost = input.guest ? guestWorkspaceToHost(requested, input.guest.root, input.guest.host) : null;
   // A bot with a VM works in it: a relative path means its VM workspace first.
   const roots = input.guest ? [input.guest.host, ...input.roots] : input.roots;
   // A VM turn's tools never wrote to the host, so it gets roots only.
-  const file = await openSource(guestHost ?? requested, roots, input.guest ? undefined : input.savedThisTurn, guestHost ? undefined : input.inbox, guestHost ? undefined : input.attached);
+  return openSource(guestHost ?? requested, roots, input.guest ? undefined : input.savedThisTurn, guestHost ? undefined : input.inbox, guestHost ? undefined : input.attached);
+}
+
+/** A bot's own file read whole, by the same rule as attach_file, for a tool that sends it on (an email attachment). */
+export async function readBotFile(input: Omit<SaveBotAttachmentInput, "name" | "byContent">): Promise<{ name: string; mime: string; content: Buffer }> {
+  const file = await openBotFile(input);
   try {
-    const mime = mimeFor(file.name);
+    return { name: file.name, mime: mimeFor(file.name), content: await file.handle.readFile() };
+  } finally {
+    await file.handle.close().catch(() => undefined);
+  }
+}
+
+export async function saveBotAttachment(input: SaveBotAttachmentInput): Promise<SavedBotAttachment> {
+  const file = await openBotFile(input);
+  try {
+    const code = isCodeName(file.name);
+    const mime = code ? CODE_MIME : mimeFor(file.name);
     const name = displayNameFor(input.name, file.name);
     const imageExtension = extensionForMime(mime), fileExtension = extensionForFileMime(mime);
     if (imageExtension && file.bytes > IMAGE_MAX_BYTES) throw statusError(413, `image exceeds ${IMAGE_MAX_BYTES} bytes`);
@@ -194,7 +215,8 @@ export async function saveBotAttachment(input: SaveBotAttachmentInput): Promise<
       const saved = await saveFile(file.handle.createReadStream({ start: 0, autoClose: false }), name || basename(file.name), mime, {
         expectedBytes: file.bytes, ...(uploadId ? { uploadId } : {}),
       });
-      return { attachment: { kind: "file", path: saved.path, mime: saved.mime, name: saved.name, source: file.path }, bytes: saved.bytes, ...content };
+      const shown = code ? sanitizeSharedFileName(isCodeName(name) ? name : `${name}.${codeExtensionOf(file.name)}`, "") : saved.name;
+      return { attachment: { kind: "file", path: saved.path, mime: saved.mime, name: shown, source: file.path }, bytes: saved.bytes, ...content };
     };
     return await (uploadId ? oneAtATime(uploadId, store) : store());
   } finally {

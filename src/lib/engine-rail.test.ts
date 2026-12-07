@@ -196,7 +196,16 @@ describe("backupNote", () => {
     expect(backupNote(main, main)).toBe("Same account as the main AI: it shares the usage limit.");
     expect(backupNote(main, engine("claude", "claudeAgent"))).toBeUndefined();
     expect(backupNote(main, engine("codex-key", "codex", { access: "api" }))).toBeUndefined();
+    expect(backupNote(engine("claude-key", "claudeAgent", { access: "api" }), engine("claude-plan", "claudeAgent"))).toBeUndefined();
     expect(backupNote(engine("ollama", "openaiChat"), engine("ollama-2", "openaiChat"))).toBeUndefined();
     expect(backupNote(undefined, engine("codex-sub1", "codex"))).toBeUndefined();
+  });
+
+  it("warns when a backup cannot keep the project folder or the main AI's tools", () => {
+    expect(backupNote(engine("claude", "claudeAgent"), engine("grok", "grok"))).toMatch(/project folder/);
+    expect(backupNote(
+      engine("claude", "claudeAgent", { capabilities: { browserMcp: true } }),
+      engine("codex", "codex", { capabilities: {} }),
+    )).toMatch(/tools or attachments/);
   });
 });
