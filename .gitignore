@@ -59,3 +59,6 @@ omb-codex-catalog-*/
 .tmp-server.log.err
 .tmp-vite.log
 .tmp-vite.log.err
+
+# 真机操作的运行产物（截图、日志）
+physical/flows/runs/

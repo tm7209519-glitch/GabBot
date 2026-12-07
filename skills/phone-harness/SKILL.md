@@ -24,6 +24,23 @@ with Bash, raw `adb`, `subprocess`, an emulator, network ADB, or Tailscale.
    next few steps, put them in one `batch`, and end the batch where the next
    screen is uncertain, such as after a step that may open a dialog. To wait
    for content to load, add a `wait` step to the batch, not Bash `sleep`.
+5. **Text goes in with one call, never key by key.** Call `type_text` once with
+   the whole string (or a `text` step inside a batch). It travels one control
+   message: ASCII through the touch encoder, anything else — Chinese, emoji,
+   punctuation — through the phone's clipboard as a single paste. Typing letter
+   by letter is 10–50× slower and is never needed:
+   - never tap keyboard keys, never type pinyin, never spell a Chinese word out
+     to get it composed by the IME;
+   - if `type_text` answers that this phone takes non-ASCII text through the
+     mirrored screen, the mirror is closed: ask the person to open the phone
+     panel and watch the phone once, then send the same single call again. Do
+     not substitute pinyin, ASCII, or key taps while you wait;
+   - if the field is empty afterwards, call `read_screen` once and retry the
+     same single `type_text`; do not fall back to pressing keys;
+   - to clear a field, use `type_text` with `clear: true` (not a row of
+     backspaces);
+   - an IME composing a word on screen (a pinyin strip, candidates) means
+     something typed key by key: stop, clear the field, and paste instead.
 
 The tools operate the user's real phone. Navigate and read only what the task
 needs. Stop before sending, posting, purchasing, booking, deleting, changing

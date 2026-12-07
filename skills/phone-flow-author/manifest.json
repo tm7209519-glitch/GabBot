@@ -1,0 +1,22 @@
+{
+  "id": "phone-flow-author",
+  "name": "Phone Operation Author",
+  "version": "0.2.0",
+  "description": "Add or repair one fixed phone operation by editing server/physical/operations, so the assistant and the other bots can replay it in seconds.",
+  "defaultEnabled": true,
+  "triggerTerms": [
+    "phone-flow-author",
+    "单元操作",
+    "新增单元操作",
+    "加一个单元操作",
+    "添加一个单元操作",
+    "新增一个操作",
+    "加一个操作",
+    "改一下手机操作",
+    "手机操作坏了",
+    "add a phone operation",
+    "new unit operation",
+    "repair a phone operation"
+  ],
+  "requiredCapabilities": ["phoneMcp"]
+}

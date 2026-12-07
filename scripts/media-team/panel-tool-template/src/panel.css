@@ -1,0 +1,5 @@
+.demo-panel { align-items: stretch; }
+.demo-panel h1 { overflow-wrap: anywhere; }
+.demo-panel p { color: var(--color-ink-secondary); }
+.demo-panel small { color: var(--color-ink-tertiary); font-size: 12px; line-height: 16px; }
+.demo-panel > button { align-self: flex-start; }
