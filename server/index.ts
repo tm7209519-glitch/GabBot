@@ -1,8 +1,8 @@
 // Import first: it reads a Cloud home's secrets off the launcher's pipe before any module can start a process.
-import { onDevice } from "./drivers/phone-proxy.ts";
+import { connectedDevices, onDevice } from "./drivers/phone-proxy.ts";
 import { perBotLocalVmOccupants, reclaimStalePerBotLocalVms } from "./local-vm-seats.ts";
 import { createAndroidRoutes } from "./routes/android.ts";
-import { createPhoneLanes } from "./phone-wiring.ts";
+import { createPhoneLanes, phoneDriverEnv } from "./phone-wiring.ts";
 import { createTeamMapSurfaces } from "./team-map-surfaces.ts";
 import { BOOT_CLOUD_SECRETS } from "./cloud-secrets-boot.ts";
 import { startFailureText } from "./start-failure-text.ts";
@@ -123,7 +123,7 @@ import { vpsLeftBehindNotice, vpsNotChosenReason } from "./cloud-backend.ts";
 import * as composio from "./composio.ts"; import { createConnectorListingRoutes } from "./routes/connectors-listing.ts"; import { createGhTools } from "./github/gh-cli.ts"; import { createGithubSignIn } from "./github/sign-in.ts"; import { provideGithubSignIn } from "./github/token.ts"; import { createGitCredentialRoutes } from "./github/git-credential.ts"; import { gitAudience } from "./github/git-access.ts"; import { createGithubSignInRoutes, githubAudience } from "./routes/github-sign-in.ts"; import { createGithubSignInCards, isGithubSignInCard } from "./host/github-sign-in-cards.ts"; import { provideGithubSignInCards } from "./github/sign-in-card.ts";
 import { appSandboxRule, connectorCallFromFrame, connectorRefusalText, connectorScopeRefusalText, connectorUnrecognizedText, evaluateConnectorTools } from "./connector-verdict.ts";
 import { signInCardText } from "./connector-card-text.ts";
-import { BOT_HELD_CODE, BOT_PAUSED_CODE } from "../shared/bot-limit.ts"; import { createBotHolds } from "./host/bot-holds.ts"; import { createBotHoldRoutes } from "./routes/bot-holds.ts"; import { createCliLogin } from "./routes/cli-login.ts"; import { createStarterAwake } from "./host/starter-awake.ts"; import { createStarterCaps } from "./host/starter-caps.ts"; import { createStarterRoutineWake, workInFlight, type StarterRoutineWake } from "./host/starter-routine-wake.ts"; import { createStarterAwakeRoutes } from "./routes/starter-awake.ts"; import { chiefOfStaffPrompt, chiefOfStaffSystemPrompt } from "./chief-of-staff.ts"; import { coordinateMessageMax, coordinateTooLong, reportBackTooLong } from "./too-long.ts"; import { chiefAbsentFrom, createChiefRooms } from "./host/chief-rooms.ts"; import { chiefLevel, readTeamRolesWith } from "./chief-level.ts"; import { defaultBotRefusal, ensureDefaultBot } from "./default-bot.ts";
+import { BOT_HELD_CODE, BOT_PAUSED_CODE } from "../shared/bot-limit.ts"; import { createBotHolds } from "./host/bot-holds.ts"; import { createBotHoldRoutes } from "./routes/bot-holds.ts"; import { createCliLogin } from "./routes/cli-login.ts"; import { createStarterAwake } from "./host/starter-awake.ts"; import { createStarterCaps } from "./host/starter-caps.ts"; import { createStarterRoutineWake, workInFlight, type StarterRoutineWake } from "./host/starter-routine-wake.ts"; import { createStarterAwakeRoutes } from "./routes/starter-awake.ts"; import { chiefOfStaffPrompt, chiefOfStaffSystemPrompt } from "./chief-of-staff.ts"; import { coordinateMessageMax, coordinateTooLong, reportBackTooLong } from "./too-long.ts"; import { chiefAbsentFrom, createChiefRooms } from "./host/chief-rooms.ts"; import { chiefLevel, readTeamRolesWith } from "./chief-level.ts"; import { defaultBotRefusal, ensureDefaultBot } from "./default-bot.ts"; import { mediaHarvestMcpEntry, seedMediaAiTeam } from "./media-ai-team-seed.ts";
 import { buildRecall, recallRooms, recallThreadIds, withRecalled } from "./recall.ts";
 import { hostTimeZone, takesTurnClock, turnClockLine, withTurnClock } from "./turn-clock.ts";
 import { createMemoryUpkeep, dreamConversations, upkeepEnabled } from "./memory-upkeep.ts";
@@ -625,7 +625,7 @@ import { createAntigravityAccountRoutes } from "./routes/antigravity-accounts.ts
 import { createConfigRoutes } from "./routes/config.ts"; import { roomFeedSince } from "./room-feed-since.ts";
 import { createInstanceRoutes } from "./routes/instances.ts";
 import { createMcpConfig } from "./host/mcp-config.ts";
-import { createMcpServerRoutes } from "./routes/mcp-servers.ts";
+import { createMcpServerRoutes } from "./routes/mcp-servers.ts"; import { createPanelToolRoutes, PANEL_TOOL_MODEL_TIMEOUT_MS } from "./routes/panel-tools.ts"; import { panelToolsForBot, panelToolsSystemPrompt } from "./panel-tools.ts";
 import { teamAdminSummary } from "./cloud-team-admin.ts"; import { createConnectionHealthHost } from "./host/connection-health-host.ts"; import { teamVaultReport } from "./host/team-vault-report.ts"; import { createBitwardenVault } from "./host/bitwarden-vault.ts"; import { createBitwardenSecrets } from "./host/bitwarden-secrets.ts";
 import { createSetupImportRoutes } from "./routes/setup-import.ts";
 import { createComputerRoutes } from "./routes/computers.ts";
@@ -1362,7 +1362,6 @@ const attributeUsage = createUsageAttribution({ section: (botId) => store.bot(bo
 /** A ReDroid container per bot, started on demand: two bots never share one phone. Declared before the MCP host
  *  because every bot's phone driver is told its own serial when that bot's servers are mounted. */
 const phoneLanes = createPhoneLanes({ port: PORT });
-const androidPhones = phoneLanes.androidPhones;
 function perBotLocalVmSeatProbe(runtime: Runtime) {
   return {
     bots: store.bots,
@@ -2446,7 +2445,9 @@ function phoneIntegration(botId: string, threadId: string, generation: string) {
   };
   if (process.env.OMB_ADB_PATH) env.OMB_ADB_PATH = process.env.OMB_ADB_PATH;
   if (process.env.OMB_RESOURCES_PATH) env.OMB_RESOURCES_PATH = process.env.OMB_RESOURCES_PATH;
-  if (process.env.PH_ANDROID_SERIAL) env.PH_ANDROID_SERIAL = process.env.PH_ANDROID_SERIAL;
+  // The phone the person gave this bot — always named, empty when they gave it none. The server's own variable says
+  // nothing about this bot, and copying it left every bot driving whatever phone was on the cable.
+  Object.assign(env, phoneDriverEnv(botId));
   return { command: process.execPath, args: [phoneProxyPath], env };
 }
 
@@ -2838,7 +2839,7 @@ for (const pending of startupCatalogs) {
     broadcast({ kind: "config", ...configStatus() });
   }, () => {});
 }
-const firstHourFresh = Boolean(CLOUD_PERSONAL) && store.needsSeed(); if (CLOUD_TEAM) store.newBotSharing = privateUntilShared; testedAi.seed({ defaultBot: !CLOUD_TEAM, ...(firstHourFresh ? { intro: (bot) => greetingMessage(bot, { name: cfg.profile?.name }, cfg.language) } : {}) }); moveFreeze.hold(() => { if (!CLOUD_TEAM) ensureDefaultBot(store, { dataDir: DATA_DIR }); }, () => {}); if (CLOUD_TEAM) readTeamRolesWith((email) => sessions.list().filter((session) => session.email?.toLowerCase() === email && session.teamRole).sort((a, b) => b.createdAt - a.createdAt)[0]?.teamRole ?? null); if (CLOUD_TEAM) void mausbotOwnChat.claimAll();
+const firstHourFresh = Boolean(CLOUD_PERSONAL) && store.needsSeed(); const mediaTeamFresh = !CLOUD_TEAM && store.needsSeed(); if (CLOUD_TEAM) store.newBotSharing = privateUntilShared; testedAi.seed({ defaultBot: !CLOUD_TEAM, ...(firstHourFresh ? { intro: (bot) => greetingMessage(bot, { name: cfg.profile?.name }, cfg.language) } : {}) }); moveFreeze.hold(() => { if (!CLOUD_TEAM) { ensureDefaultBot(store, { dataDir: DATA_DIR }); /* 胡扯AI 定制：全新安装种入自媒体团队（运营部+新媒体斗斗+media-harvest+per-bot 私有桌面）。逻辑在 server/media-ai-team-seed.ts；仅在无任何 bot 时执行一次；OMB_MEDIA_TEAM_SEED=0 可关闭（验证 fixture 需要恰好 1 个 starter bot）。 */ if (mediaTeamFresh && process.env.OMB_MEDIA_TEAM_SEED !== "0") seedMediaAiTeam({ store, mcpServers: () => cfg.mcpServers, persistMcpServers: (next) => { saveConfig({ mcpServers: next }); cfg.mcpServers = next; }, localVmMode: () => localVmMode(cfg), persistPerBotLocalVm: () => { saveConfig({ localVm: { mode: "per-bot" } }); cfg.localVm = { ...cfg.localVm, mode: "per-bot" }; }, mcpEntry: mediaHarvestMcpEntry() }); } }, () => {}); if (CLOUD_TEAM) readTeamRolesWith((email) => sessions.list().filter((session) => session.email?.toLowerCase() === email && session.teamRole).sort((a, b) => b.createdAt - a.createdAt)[0]?.teamRole ?? null); if (CLOUD_TEAM) void mausbotOwnChat.claimAll();
 hostedModels?.reconcile(store);
 if (skillsLibraryEnabled(cfg)) {
   try {
@@ -2969,6 +2970,7 @@ function previewSystemPrompt(bot: BotRecord) {
     teamAvailabilityPart(agentsMounted && coordination ? peers : []),
     { id: "memory-rules", label: "How memory works", text: memoryRulesPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }) }, { id: "memory", label: "Memory", text: memoryNotesPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }) },
     { id: "skills", label: "Skills index", text: privateWorkspace ? skillsHost.skillsIndex(bot, undefined, instance) : "" },
+    { id: "panel-tools", label: "Panel tools", text: panelToolsSystemPrompt(bot.panelTools) },
   ], agentsMounted ? { env: agentsToolBridgeEnv(cfg, bot, instance && turnEngine(instance, providerConfigs(), registry.lastSnapshot(instance.instanceId), bot.cwd ?? undefined)) } : undefined, { phoneSerial: phoneLanes.serialFor(bot.id), replyStyle: bot.replyStyle, rules: cfg.everyBotRules, pagesOff: bot.toolsOff?.includes("pages") });
 
   const totalBytes = built.sections.reduce((n, s) => n + s.bytes, 0);
@@ -8306,6 +8308,7 @@ async function beginTurn(
         { id: "memory-rules", label: "How memory works", text: memoryRulesPrompt(teamHost.layer(bot.id, threadId), memoryOpts) }, { id: "memory", label: "Memory", text: memoryNotesPrompt(teamHost.layer(bot.id, threadId), memoryOpts) + threadNotesPrompt(bot.id, threadId, { ...memoryOpts, scoped: threadScoped(bot.id, threadId) }) + teamHost.sharedNotesPrompt(bot.id, threadId) },
         // liveBot predates awaited setup work; an assignment PUT in that window must still reach this prompt.
         { id: "skills", label: "Skills index", text: privateWorkspace ? skillsHost.skillsIndex(store.bot(bot.id) ?? bot, threadId, instance, cwd ?? null) : "" },
+        { id: "panel-tools", label: "Panel tools", text: panelToolsSystemPrompt((liveBot ?? bot).panelTools) },
         { id: "skill-instructions", label: "Skill instructions", text: skillInstructions },
         { id: "playbooks", label: "Playbooks", text: packagePlaybooks },
         { id: "webhook", label: "Webhook provenance", text: opts?.automationSource === "webhook" ? WEBHOOK_PROMPT : opts?.automationSource === "api" ? (botApiThread(threadId) ? BOT_API_PROMPT : BOT_API_OWNER_PROMPT) : "" },
@@ -10071,6 +10074,7 @@ async function runClaimedGroupMemberTurn(
     { id: "team-memory", label: "Team memory", text: teamMemory.systemPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
     { id: "memory-rules", label: "How memory works", text: memoryRulesPrompt(teamHost.layer(bot.id, threadId), roomMemoryOpts) }, { id: "memory", label: "Memory", text: roomMemory ? `\n${roomMemory.trim()}` : "" },
     { id: "skills", label: "Skills index", text: workspace ? skillsHost.skillsIndex(bot, threadId, instance, cwd ?? null) : "" },
+    { id: "panel-tools", label: "Panel tools", text: panelToolsSystemPrompt((store.bot(bot.id) ?? bot).panelTools) },
     { id: "skill-instructions", label: "Skill instructions", text: renderSkillInstructions(selectedSkills, { includeRoot: Boolean(workspace) }) },
     { id: "playbooks", label: "Playbooks", text: installedPlaybookInstructions(text, bot.playbooks) },
   ], integrations.agents, { rules: cfg.everyBotRules, pagesOff: (store.bot(bot.id) ?? bot).toolsOff?.includes("pages") });
@@ -12030,7 +12034,7 @@ ROUTES.push(createBotLifecycleRoutes({
 const skillsRoutes = createBotSkillsRoutes({ store, cfg, listBotSkills, readBotSkillFile, stagedSkillListing, team: Boolean(CLOUD_TEAM) }); ROUTES.push(createSkillsForAllBotsRoutes({ store, host: allBotsSkills }), skillsRoutes);
 ROUTES.push(createEmailRoutes({ service: emailService }));
 ROUTES.push(phones.routes);
-ROUTES.push(createAndroidRoutes(androidPhones));
+ROUTES.push(createAndroidRoutes());
 ROUTES.push(physicalScreen.route);
 ROUTES.push(createSkillShareRoutes({ enabled: () => skillsHost.mode() !== "off", botExists: (id) => Boolean(store.bot(id)),
   cardRefusal: (auth, threadId, requestId) => cardAnswerRefusal(auth, threadId, requestId, "allow"), shareFromReceipt: skillsHost.shareFromReceipt, shareFromBot: skillsHost.shareFromBot }));
@@ -12265,13 +12269,37 @@ ROUTES.push(createMcpServerRoutes({
   mcpServerResponse, savedCustomDomain, appCatalog: chatAppsMcp, config: mcpConfig, lender: sessionLendingPrincipal, connectionHealth, ownsVault: () => !CLOUD_TEAM && !HOSTED_WORKSPACE, place: (server, auth) => lentMcp.place(server, { principal: sessionLendingPrincipal(auth), ...(auth.kind === "session" ? { session: auth.session.id } : {}), newest: true }) }));
 ROUTES.push(createSetupImportRoutes({ local: DESKTOP_MANAGED && !CLOUD_HOME && !HOSTED_WORKSPACE, cfg, mcpPolicyRefusal, persistMcpServers: persistAnnouncedMcpServers,
   mcpConfigBusy: mcpConfig.busy, store }));
+// 胡扯AI 定制：面板工具管理接口（自媒体 AI 团队的可视化能力包）。
+ROUTES.push(createPanelToolRoutes({
+  store, wireBot,
+  mayUse: (auth, botId) => ["chat", "edit"].includes(levelOf(auth, botId)),
+  invokeModel: async ({ botId, threadId, prompt, system, signal }) => {
+    const bot = store.bot(botId);
+    const task = threadId ? store.taskByThread(botId, threadId) : store.activeTask(botId);
+    if (!bot || (threadId && !task)) return { ok: false, status: 404, error: "no such bot conversation" };
+    const selection = task?.modelSelection ?? bot.modelSelection;
+    if (!selection?.instanceId || !selection.model) return { ok: false, status: 409, error: "this bot has no current model" };
+    if (hostedModels && !hostedModels.allows(selection)) return { ok: false, status: 403, error: "this model is not assigned to the workspace" };
+    const instance = registry.get(selection.instanceId);
+    if (!instance?.enabled) return { ok: false, status: 503, error: "this bot's current model is not connected" };
+    const writer = sideJobs.text("panel-tool", botId, { instance });
+    if (!writer || writer.via !== "engine") return { ok: false, status: 409, error: "this bot's current model does not support direct text generation" };
+    const text = await writer.generateText(system ? `${system}\n\n${prompt}` : prompt, {
+      model: selection.model,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(PANEL_TOOL_MODEL_TIMEOUT_MS)]),
+      timeoutMs: PANEL_TOOL_MODEL_TIMEOUT_MS,
+    });
+    return { ok: true, text, model: selection };
+  },
+}));
 // The Team map asks these three for what a bot is showing right now.
 const teamMapSurfaces = createTeamMapSurfaces({
   bots: () => store.bots,
   bot: (botId) => store.bot(botId),
   messages: (threadId) => store.messagesFor(threadId),
   botHasActiveTurn,
-  androidPhones,
+  phoneFor: (botId) => phoneLanes.serialFor(botId),
+  phoneReady: (serial) => connectedDevices().then((devices) => devices.some((device) => device.serial === serial && device.state === "device")).catch(() => false),
   botBrowserTarget: (bot, threadId) => botBrowserTarget(bot, threadId),
   browserFrame: (target) => browserRuntime.previewFrame(target.session, () => relayFrame(target.spec as never, target.session), target.spec as never),
   phoneShot: (serial) => onDevice(serial, ["exec-out", "screencap", "-p"], true),
@@ -13055,6 +13083,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const bots = personalReach.peers(store.bots, sender, internalCapability.threadId)
           .map((b) => {
             const status = peerStatus(b.activity, b.busy);
+            // 胡扯AI 定制：面板工具能力随 roster 一起下发，list_capabilities 工具据此回答。
+            const tools = panelToolsForBot(b.panelTools);
             return {
               id: b.id,
               name: b.name,
@@ -13065,6 +13095,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               statusText: peerStatusWords(status),
               title: b.title || undefined,
               description: b.description || undefined,
+              ...(tools.length ? { panelTools: tools.map((tool) => ({ id: tool.id, name: tool.name, capabilities: tool.capabilities })) } : {}),
             };
           });
         return json(res, 200, { bots: [...bots, ...botLink.link.agents().filter((one) => linkedRoster.reaches(sender, one.id)), ...remoteHandoff.agents()], elsewhere: placesElsewhere.roster("tool", botLink.reaches) || undefined });

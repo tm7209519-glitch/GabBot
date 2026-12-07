@@ -387,6 +387,8 @@ export interface WireBot extends DefaultBotFields, BotAccessFields {
   helperModel?: boolean;
   /** Which of the app-wide MCP servers this bot mounts, by name. */
   mcpServers?: string[];
+  /** 胡扯AI 定制：该 bot 开启的面板工具 id 列表（按 tab 顺序）。渲染成 bot panel 右侧的动态 tab。 */
+  panelTools?: string[];
   /** Owner-selected original tool identities. An empty allowlist permits none. */
   toolScope?: ToolScope;
   /** Id of a named browser profile; absent = the bot's own private session. */

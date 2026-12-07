@@ -3,6 +3,7 @@
 import type { InstanceConfigMap } from "./contracts.ts";
 
 export const OPENAI_API_INSTANCE = "openai";
+export const OPENAI_COMPAT_INSTANCE = "openaiCompat";
 export const OPENROUTER_API_INSTANCE = "openrouter";
 export const XAI_API_INSTANCE = "xaiApi";
 export const CLAUDE_API_INSTANCE = "claudeApi";
@@ -37,7 +38,7 @@ export const DEFAULT_FLEET: InstanceConfigMap = {  grok: { driver: "grokAgent" }
   chatgpt: { driver: "codex", displayName: "ChatGPT plan", config: { authMode: "chatgpt-plan" } },
   antigravity: { driver: "antigravityAgent" },
   opencodeGo: { driver: "opencodeGo" },
-  openaiCompat: {
+  [OPENAI_COMPAT_INSTANCE]: {
     driver: "openai-compat",
     displayName: "胡扯 AI",
     icon: { kind: "preset", preset: "deepseek" },

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link2, Link2Off, Loader2, Pencil, ShieldAlert, Smartphone, Undo2, Usb, Wifi } from "lucide-react";
+import { Link2, Link2Off, Loader2, Pencil, RotateCw, ShieldAlert, Smartphone, Undo2, Usb, Wifi } from "lucide-react";
 import { usePageVisible } from "@/lib/page-visible";
 import { t } from "@/lib/i18n";
 import { api } from "@/state/api";
@@ -16,44 +16,98 @@ export type PhysicalPhonesStatus = PhysicalPhonesAnswer & {
   refresh: () => void;
 };
 
-/** The real phones this computer can drive. Polled only while the panel is on screen: every tick is an adb call. */
+/** The real phones this computer can drive.
+ *
+ * One poll for the whole page, shared by every caller that needs the list (the phone section, the bot's panel tab
+ * decision): each tick is an adb call, and a second poll would double it for no new answer. Polled only while
+ * something on screen is watching it.
+ */
+const listeners = new Set<() => void>();
+let snapshot: PhysicalPhonesAnswer = EMPTY;
+let scannedOnce = false;
+let poller: number | null = null;
+let watchers = 0;
+let issued = 0;
+let answered = 0;
+
+const announce = () => { for (const listener of listeners) listener(); };
+
+async function readPhones(): Promise<void> {
+  const check = ++issued;
+  try {
+    const next = await api<PhysicalPhonesAnswer>(BASE, { background: true });
+    if (check >= answered) {
+      answered = check;
+      snapshot = Array.isArray(next.phones) ? next : EMPTY;
+    }
+  } catch (cause) {
+    if (check >= answered) {
+      answered = check;
+      snapshot = { available: false, reasonCode: "adb-failed", message: cause instanceof Error ? cause.message : String(cause), phones: [] };
+    }
+  } finally {
+    scannedOnce = true;
+    announce();
+  }
+}
+
+function startPolling(): void {
+  if (poller !== null) return;
+  void readPhones();
+  poller = window.setInterval(() => void readPhones(), 2_000);
+}
+
+function stopPolling(): void {
+  if (poller === null) return;
+  window.clearInterval(poller);
+  poller = null;
+}
+
 export function usePhysicalPhones(): PhysicalPhonesStatus {
-  const [status, setStatus] = useState<PhysicalPhonesAnswer>(EMPTY);
-  const [scanned, setScanned] = useState(false);
   const pageVisible = usePageVisible();
-  const [tick, setTick] = useState(0);
+  const [, bump] = useState(0);
+
+  useEffect(() => {
+    const listener = () => bump((count) => count + 1);
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }, []);
 
   useEffect(() => {
     if (!pageVisible) return;
-    let alive = true;
-    let issued = 0;
-    let answered = 0;
-    const refresh = async () => {
-      const check = ++issued;
-      try {
-        const next = await api<PhysicalPhonesAnswer>(BASE, { background: true });
-        if (alive && check >= answered) {
-          answered = check;
-          setStatus(Array.isArray(next.phones) ? next : EMPTY);
-        }
-      } catch (cause) {
-        if (alive && check >= answered) {
-          answered = check;
-          setStatus({ available: false, reasonCode: "adb-failed", message: cause instanceof Error ? cause.message : String(cause), phones: [] });
-        }
-      } finally {
-        if (alive) setScanned(true);
-      }
-    };
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 2_000);
+    watchers += 1;
+    startPolling();
     return () => {
-      alive = false;
-      window.clearInterval(timer);
+      watchers -= 1;
+      if (watchers === 0) stopPolling();
     };
-  }, [pageVisible, tick]);
+  }, [pageVisible]);
 
-  return { ...status, scanned, refresh: () => setTick((count) => count + 1) };
+  return { ...snapshot, scanned: scannedOnce, refresh: () => void readPhones() };
+}
+
+/** The phones one bot may drive: the ones the person assigned it. Empty when it has none. */
+export function phonesOfBot(status: PhysicalPhonesAnswer, botId: string): PhysicalPhone[] {
+  return status.phones.filter((phone) => (phone.boundBotIds ?? []).includes(botId));
+}
+
+/** Whether one bot has a phone the panel may show, asked once per bot: the phone tab is that bot's own.
+ *
+ * `known` says the answer arrived, so "no phone" is a fact rather than a request still in flight — the tab must not
+ * flicker away while the server is being asked.
+ */
+export function useBotPhone(botId: string): { serial: string | null; known: boolean } {
+  const [state, setState] = useState<{ serial: string | null; known: boolean }>({ serial: null, known: false });
+  useEffect(() => {
+    let alive = true;
+    setState({ serial: null, known: false });
+    void api<{ serial?: string | null }>(`/api/bots/${encodeURIComponent(botId)}/physical-phone`, { background: true })
+      .then((answer) => { if (alive) setState({ serial: answer?.serial ?? null, known: true }); })
+      // A failed ask is not "no phone": leaving it unknown keeps the tab as it was rather than flickering it away.
+      .catch(() => { if (alive) setState({ serial: null, known: false }); });
+    return () => { alive = false; };
+  }, [botId]);
+  return state;
 }
 
 export const label = (phone: PhysicalPhone) => phone.label ?? phone.model ?? phone.serial;
@@ -132,6 +186,13 @@ export function PhysicalPhoneSection({
     onChanged?.();
   });
 
+  /** Starts adb's server over: a cable phone Windows can see but adb has lost comes back after this, and nothing else
+   *  in adb hands a stale USB handle back. */
+  const rescan = () => run("rescan", async () => {
+    await api(`${BASE}/rescan`, { method: "POST" });
+    onChanged?.();
+  });
+
   const forget = (phone: PhysicalPhone) => run(`forget:${phone.serial}`, async () => {
     await api(`${BASE}/${encodeURIComponent(phone.serial)}`, { method: "DELETE" });
     if (serial === phone.serial) setSerial(null);
@@ -199,13 +260,24 @@ export function PhysicalPhoneSection({
           <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
             <Smartphone size={15} className="text-accent" /> {t("computer.android.physical.title")}
           </div>
-          <button
-            type="button"
-            onClick={() => setPairing((open) => !open)}
-            className="rounded-lg bg-control px-2.5 py-1 text-[11px] text-ink-secondary hover:text-ink"
-          >
-            {t(pairing ? "computer.android.physical.cancelPair" : "computer.android.physical.pairTitle")}
-          </button>
+          <span className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void rescan()}
+              disabled={busy !== null}
+              className="flex items-center gap-1 rounded-lg bg-control px-2.5 py-1 text-[11px] text-ink-secondary hover:text-ink disabled:opacity-50"
+            >
+              {busy === "rescan" ? <Loader2 size={11} className="animate-spin" /> : <RotateCw size={11} />}
+              {t("computer.android.physical.rescan")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPairing((open) => !open)}
+              className="rounded-lg bg-control px-2.5 py-1 text-[11px] text-ink-secondary hover:text-ink"
+            >
+              {t(pairing ? "computer.android.physical.cancelPair" : "computer.android.physical.pairTitle")}
+            </button>
+          </span>
         </div>
 
         {!status.available || phones.length === 0 ? (
@@ -222,7 +294,9 @@ export function PhysicalPhoneSection({
           </>
         ) : (
           <ul className="mt-3 space-y-2">
-            {phones.map((phone) => (
+            {phones.map((phone) => {
+              const bound = Boolean(botId && (phone.boundBotIds ?? []).includes(botId));
+              return (
               <li key={phone.serial} className="rounded-lg bg-inset px-3 py-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-ink">
@@ -285,19 +359,20 @@ export function PhysicalPhoneSection({
                 {botId && phone.state === "device" && (
                   <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-ink-secondary">
                     <span className="flex items-center gap-1">
-                      {phone.boundBotId === botId ? <Link2 size={11} className="text-success" /> : <Link2Off size={11} />}
-                      {t(phone.boundBotId === botId ? "computer.android.physical.boundHere" : phone.boundBotId ? "computer.android.physical.boundElsewhere" : "computer.android.physical.boundNobody")}
+                      {bound ? <Link2 size={11} className="text-success" /> : <Link2Off size={11} />}
+                      {t(bound ? "computer.android.physical.boundHere" : "computer.android.physical.boundNobody")}
+                      {!bound && (phone.boundBotIds ?? []).length > 0 && (
+                        <span className="text-ink-tertiary">· {t("computer.android.physical.boundOthers", { count: (phone.boundBotIds ?? []).length })}</span>
+                      )}
                     </span>
-                    {(phone.boundBotId === botId || !phone.boundBotId) && (
-                      <button
-                        type="button"
-                        onClick={() => void bind(phone, phone.boundBotId !== botId)}
-                        disabled={busy !== null}
-                        className="rounded-md bg-control px-2 py-0.5 text-ink hover:bg-raised-hover disabled:opacity-50"
-                      >
-                        {t(phone.boundBotId === botId ? "computer.android.physical.unbind" : "computer.android.physical.bind")}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => void bind(phone, !bound)}
+                      disabled={busy !== null}
+                      className="rounded-md bg-control px-2 py-0.5 text-ink hover:bg-raised-hover disabled:opacity-50"
+                    >
+                      {t(bound ? "computer.android.physical.unbind" : "computer.android.physical.bind")}
+                    </button>
                   </div>
                 )}
                 {renaming === phone.serial && (
@@ -326,7 +401,8 @@ export function PhysicalPhoneSection({
                   </form>
                 )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
 

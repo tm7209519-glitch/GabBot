@@ -4,7 +4,6 @@
   "version": "0.1.181",
   "description": "胡扯 AI - a local-first chat app for running a team of AI agents.",
   "homepage": "https://github.com/tm7209519-glitch/GabBot",
-
   "repository": {
     "type": "git",
     "url": "https://github.com/tm7209519-glitch/GabBot.git"
@@ -41,7 +40,7 @@
     "shots": "node --experimental-strip-types scripts/shots.ts",
     "eval": "node --experimental-strip-types evals/runners/run-evals.ts",
     "dev:desktop": "node scripts/prepare-cloudflared.mjs --current && electron .",
-    "build": "tsc -b && tsc -p tsconfig.server.json && vite build",
+    "build": "tsc -b && tsc -p tsconfig.server.json && vite build && node scripts/build-panel-tool-runtime.mjs",
     "typecheck": "tsc -b && tsc -p tsconfig.server.json && tsc -p packages/phone-protocol/tsconfig.json",
     "test": "vitest run && pnpm broker:test && pnpm test:electron && pnpm test:packaged-server",
     "test:electron": "node --test \"electron/*.node-test.mjs\"",
@@ -60,6 +59,7 @@
     "gen:bodies": "node --experimental-strip-types scripts/gen-mascot-bodies.ts",
     "gen:carved": "node --experimental-strip-types scripts/gen-carved-bodies.ts",
     "build:server": "tsc -p tsconfig.server.build.json && node scripts/bundle-server.mjs",
+    "build:panel-runtime": "node scripts/build-panel-tool-runtime.mjs",
     "build:companion": "tsc -p tsconfig.companion.build.json && node scripts/mark-module-scope.mjs dist-companion",
     "build:speech": "node electron/build-speech-helper.mjs",
     "build:cua": "node scripts/prepare-cua.mjs",
@@ -131,6 +131,7 @@
     "mermaid": "^12.1.0",
     "nodemailer": "10.3.1",
     "papaparse": "^5.7.0",
+    "pinyin-pro": "3.29.5",
     "posthog-js": "^1.415.6",
     "qrcode-terminal": "0.12.0",
     "qrcode.react": "^4.2.0",

@@ -12,10 +12,12 @@ import { ensureScrcpyServer } from "../phone-screen/scrcpy-server-file.ts";
 import { KEYCODES } from "../phone-screen/scrcpy-wire.ts";
 import { runAdb } from "../phone-screen/session.ts";
 import { resolveAdbPath } from "../drivers/phone-proxy.ts";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createTouchStream } from "../physical/inject/sender.ts";
 import { scrcpyTouchBackend } from "../physical/inject/backend.ts";
+import { setFlowPlayer } from "../physical/flows/port.ts";
 import { planPress, planSwipeWithOvershoot, pressMs } from "../physical/inject/choreography.ts";
 import { textMessage } from "../phone-screen/scrcpy-wire.ts";
 import type { Kinematics } from "../physical/types.ts";
@@ -346,8 +348,11 @@ export function createPhysicalScreenRoutes(deps: PhysicalScreenDeps): {
         if (!input || !hold.held) return;
         hold.used();
         if (stream && input.type === "touch") {
-          if (input.action === "down") stream.down(input.x, input.y);
-          else if (input.action === "move") stream.move(input.x, input.y);
+          if (input.action === "down") {
+            stream.down(input.x, input.y);
+            return;
+          }
+          if (input.action === "move") stream.move(input.x, input.y);
           else stream.up(input.x, input.y);
           return;
         }
@@ -385,18 +390,44 @@ export function createPhysicalScreenRoutes(deps: PhysicalScreenDeps): {
    * pressure envelope, and the report clock. False means "not now": unknown phone, no profile, no picture, or a person
    * holding it. A bot must never fight a person for the phone.
    */
+  // Phones whose scrcpy control channel accepts writes and drops them: the session streams video but no touch lands.
+  // Probed once per session with a screenshot before and after a tap; after that every gesture takes the adb path,
+  // which is slower but actually moves the screen.
+  const controlBroken = new Set<string>();
+  const controlProven = new Set<string>();
+
+  const screenHash = async (serial: string): Promise<string> => {
+    const path = adbPath();
+    if (!path) return "";
+    const png = await runAdb(path, ["-s", serial, "exec-out", "screencap", "-p"]).catch(() => "");
+    return createHash("sha1").update(png).digest("hex");
+  };
+
   async function playGesture(serial: string, asked: Gesture): Promise<boolean> {
     if (!deps.known(serial)) return false;
     if (holds.get(serial)?.held) return false;
+    // A phone whose control channel was proven dead: answer false so the caller takes the adb path at once.
+    if (controlBroken.has(serial)) return false;
     // Text needs no profile and no plan: scrcpy's clipboard carries the whole string in one message, where a key event
     // per character (what `adb shell input text` degrades to on a phone without a paste path) takes seconds.
     if (asked.type === "text") {
+      // Try the scrcpy clipboard paste first: it is one message and carries any UTF-8. Even when the phone does not
+      // paste by itself, the SET half still leaves the text on the clipboard, which the paste key below then delivers.
+      const written = hub.sendRaw(serial, textMessage(asked.text));
+      if (written) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        // The copy_key=1 paste usually lands here; when the field stayed empty (some apps ignore it), the phone's own
+        // paste key pastes what the message set. One keyevent, still no per-letter typing.
+        await runAdb(adbPath() ?? "", ["-s", serial, "shell", "input", "keyevent", "279"]).catch(() => undefined);
+        releaseIdle();
+        return true;
+      }
       ensureHeadless(serial);
       const picture = await waitForPicture(serial);
       if (!picture) return false;
-      const written = hub.sendRaw(serial, textMessage(asked.text));
+      const retried = hub.sendRaw(serial, textMessage(asked.text));
       releaseIdle();
-      return written;
+      return retried;
     }
     if (asked.type === "batch") {
       const measured = await sharedPhysicalPhones().profile(serial);
@@ -421,11 +452,14 @@ export function createPhysicalScreenRoutes(deps: PhysicalScreenDeps): {
     });
     const rng = Math.random;
     let sent = 0;
+    // The "before" of the one probe this phone gets: a screenshot the tap must change.
+    const before = asked.type === "tap" && !controlProven.has(serial) && !controlBroken.has(serial)
+      ? await screenHash(serial)
+      : undefined;
     const specs = asked.type === "tap"
       ? planPress(toVideo(asked.x, asked.y), asked.holdMs ?? pressMs(kinematics, rng), kinematics)
       : planSwipeWithOvershoot(toVideo(asked.fromX, asked.fromY), toVideo(asked.toX, asked.toY), { w: size.width, h: size.height }, kinematics, rng);
-    const backend = scrcpyTouchBackend({
-      // Count what actually left: a report the hub refused (no session) must not read as a gesture that happened.
+    const backend = scrcpyTouchBackend({      // Count what actually left: a report the hub refused (no session) must not read as a gesture that happened.
       send: (message: Buffer) => {
         const written = hub.sendRaw(serial, message);
         if (written) sent += 1;
@@ -441,13 +475,56 @@ export function createPhysicalScreenRoutes(deps: PhysicalScreenDeps): {
       releaseIdle();
     }
     // A tap is a press and a lift; anything less than two reports reached nothing.
-    return sent >= 2;
+    if (sent < 2) return false;
+    // Proof that it landed: the screen moved. One screenshot pair per phone, once, because a session that silently
+    // drops control writes looks exactly like a working one from this side.
+    if (asked.type === "tap" && !controlBroken.has(serial) && !controlProven.has(serial)) {
+      const after = await screenHash(serial);
+      // Two empty hashes are a failed capture, not an unchanged screen: only a real pair can prove the channel dead.
+      if (before && after && after === before) {
+        controlBroken.add(serial);
+        return false;
+      }
+      if (before && after) controlProven.add(serial);
+    }
+    return true;
   }
+
+  // The unit-operation engine replays its steps through this same session, so a flow never opens a second one.
+  setFlowPlayer(async (serial, steps) => {
+    const played = await playGesture(serial, { type: "batch", steps: steps as Gesture[] });
+    if (played) return;
+    // The control channel answered false: this phone's scrcpy session accepts writes and drops them (video keeps
+    // playing). The screen still moves for `input`, so the flow replays its steps that way rather than failing whole.
+    const path = adbPath();
+    if (!path) throw new Error("Android platform tools are unavailable, so the flow cannot fall back to adb input");
+    for (const step of steps) {
+      if (step.type === "tap") {
+        await runAdb(path, ["-s", serial, "shell", "input", "tap", String(Math.round(step.x)), String(Math.round(step.y))]);
+      } else if (step.type === "swipe") {
+        await runAdb(path, ["-s", serial, "shell", "input", "swipe",
+          String(Math.round(step.fromX)), String(Math.round(step.fromY)),
+          String(Math.round(step.toX)), String(Math.round(step.toY)), String(Math.round(step.durationMs ?? 260))]);
+      } else {
+        // Text: scrcpy's clipboard paste is the only path that carries UTF-8 in one call, but its control channel is
+        // not always writable. `cmd clipboard` does not exist on MIUI, so the fallback is the paste key over whatever
+        // the scrcpy message already set on the clipboard — and for ASCII, `input text` needs no clipboard at all.
+        if (step.type !== "text") throw new Error("this step has no adb path");
+        if (/^[\x20-\x7e]*$/.test(step.text) && step.text.length > 0) {
+          await runAdb(path, ["-s", serial, "shell", "input", "text", step.text.replaceAll(" ", "%s")]);
+        } else {
+          await runAdb(path, ["-s", serial, "shell", "input", "keyevent", "279"]);
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+  });
 
   return {
     route,
     gesture: playGesture,
     async closeAll() {
+      setFlowPlayer(null);
       for (const entry of idle.values()) entry.leave();
       idle.clear();
       for (const hud of streams.values()) hud.close();

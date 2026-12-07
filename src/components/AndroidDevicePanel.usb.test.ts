@@ -181,7 +181,7 @@ describe("androidChannel", () => {
     expect(seen[0]!.body).toBe('{"type":"key","key":"home"}');
   });
 
-  it("addresses one bot's own phone when given a bot id", async () => {
+  it("reads and drives the phone through this computer's own route", async () => {
     vi.stubGlobal("ogb", undefined);
     const calls: string[] = [];
     vi.stubGlobal("fetch", async (input: string) => {
@@ -191,15 +191,12 @@ describe("androidChannel", () => {
         headers: { "content-type": "application/json" },
       });
     });
-    await androidChannel("bot-7")!.status();
-    await androidChannel("bot-7")!.input("172.31.0.2:5555", { type: "key", key: "home" });
+    await androidChannel()!.status();
+    await androidChannel()!.input("172.31.0.2:5555", { type: "key", key: "home" });
     expect(calls).toEqual([
-      "/api/bots/bot-7/android/status",
-      "/api/bots/bot-7/android/input/172.31.0.2%3A5555",
+      "/api/android/status",
+      "/api/android/input/172.31.0.2%3A5555",
     ]);
-    // Each bot keeps its own channel; asking twice for the same bot reuses it.
-    expect(androidChannel("bot-7")).toBe(androidChannel("bot-7"));
-    expect(androidChannel("bot-8")).not.toBe(androidChannel("bot-7"));
   });
 
   it("surfaces the server's own error text", async () => {
@@ -211,55 +208,29 @@ describe("androidChannel", () => {
     await expect(androidChannel()!.input("p1", { type: "key", key: "nope" })).rejects.toThrow("Unsupported Android key");
   });
 
-  it("starts a bot's own phone through that bot's route", async () => {
-    vi.stubGlobal("ogb", undefined);
-    const seen: Array<{ url: string; method?: string }> = [];
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
-      seen.push({ url: input, method: init?.method });
-      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
-    });
-    await androidChannel("bot-7")!.start();
-    expect(seen).toEqual([{ url: "/api/bots/bot-7/android/start", method: "POST" }]);
-  });
-
-  it("does not pretend the desktop shell can start a phone", async () => {
-    bridge(async () => ({ available: true, devices: [PHONE] }));
-    // Over the bridge the phone is a handset on a cable: there is no container for this side to start.
-    await expect(androidChannel()!.start()).rejects.toThrow("Only a browser on this computer can start a phone");
-  });
 });
 
 describe("AndroidDevicePanel", () => {
-  /** The phone of a bot on this computer: a container, not a handset, so it answers offline until started. */
-  const OWN_PHONE = (running: boolean, state: string): AndroidDeviceStatus => ({
-    available: true,
-    container: "omb-android-e1200819a449ab2e",
-    running,
-    devices: [{ serial: "172.31.226.34:5555", state, connection: "network", model: "ReDroid (this bot's phone)" }],
-  });
   const draw = (status: AndroidDeviceStatus) =>
     renderToStaticMarkup(createElement(AndroidDevicePanel, { status, botId: "bot-7" }));
 
-  it("offers to start a stopped phone instead of asking for a USB cable", () => {
-    const html = draw(OWN_PHONE(false, "offline"));
-    expect(html).toContain("Start phone");
-    expect(html).toContain("This bot&#x27;s phone is stopped");
-    // Nothing here can be fixed by re-plugging or enabling USB debugging.
-    expect(html).not.toContain("USB cable");
-    expect(html).not.toContain("USB debugging");
-    expect(html).not.toContain("First-time USB setup");
-  });
-
-  it("waits for a phone that is booting rather than offering to start it twice", () => {
-    const html = draw(OWN_PHONE(true, "offline"));
-    expect(html).toContain("starting up");
-    expect(html).not.toContain("Start phone");
-  });
-
-  it("keeps the USB guidance for a handset on a cable", () => {
+  it("keeps the USB guidance for a phone on a cable", () => {
     const html = draw({ available: true, devices: [{ serial: "USB123", state: "offline", connection: "usb", model: "Pixel 8" }] });
     expect(html).toContain("Reconnect the USB cable");
     expect(html).toContain("First-time USB setup");
+    // There is no container to start: the phone is a handset somebody can pick up.
     expect(html).not.toContain("Start phone");
+  });
+
+  it("says an unauthorised phone needs its prompt accepted, not that it is broken", () => {
+    const html = draw({ available: true, devices: [{ serial: "USB123", state: "unauthorized", connection: "usb", model: "Pixel 8" }] });
+    expect(html).toContain("Allow USB debugging");
+  });
+
+  it("lists no phone card for a device only adb knows about", () => {
+    // adb and the real-phone registry both report the same handset, so the adb list must never draw its own card: that
+    // card was the container lane's slot, and it duplicated the phone the registry already lists.
+    const html = draw({ available: true, devices: [{ serial: "USB123", state: "device", connection: "usb", model: "Pixel 8" }] });
+    expect(html).not.toContain("Phones");
   });
 });

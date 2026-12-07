@@ -1,5 +1,5 @@
 import {
-  Archive, ArrowLeftRight, Bot, Coins, CreditCard, HardDrive, LockKeyhole, Monitor, Network, Palette, Server, SlidersHorizontal, Sparkles, ToggleRight, Users,
+  Archive, ArrowLeftRight, Bot, Coins, CreditCard, HardDrive, LayoutGrid, LockKeyhole, Monitor, Network, Palette, Server, SlidersHorizontal, Smartphone, Sparkles, ToggleRight, Users,
   type LucideIcon,
 } from "lucide-react";
 import type { LocaleKey } from "@/locales";
@@ -57,7 +57,7 @@ const advancedOnly = (when: (ctx: SettingsContext) => boolean) => (ctx: Settings
 /** Simple mode's eleven entries: the place (Overview, Devices, AI, Vault, Spending, Import & export, Storage on a Cloud,
  * and Features), Your account (Plan & billing) and This app (Appearance). Advanced adds You and your bots, Desktops & browser,
  * Data and General. */
-export const ADVANCED_PAGES: readonly SettingsPageId[] = ["bots", "desktops", "data", "general"];
+export const ADVANCED_PAGES: readonly SettingsPageId[] = ["bots", "desktops", "data", "general", "physicalPhones"];
 
 export const SETTINGS_PAGES: readonly SettingsPage[] = [
   { id: "overview", owner: "place", labelKey: "settings.page.overview", synonyms: ["overview", "place", "status", "version", "domain", "address", "sidebar"], when: () => true },
@@ -88,6 +88,10 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
     synonyms: ["installations", "fleet", "clients", "tenants"] },
   { id: "features", owner: "place", labelKey: "settings.page.features", icon: ToggleRight, when: adminPage,
     synonyms: ["features", "turn off", "turn on", "hide", "skill burger", "skill burgers", "tabs", "thread tabs"] },
+  { id: "panelTools", owner: "place", labelKey: "settings.page.panelTools", icon: LayoutGrid, when: advancedOnly(adminPage),
+    synonyms: ["panel tools", "panel tool", "线索采集", "面板工具", "tools", "visual tools", "bot tools", "capabilities"] },
+  { id: "physicalPhones", owner: "place", labelKey: "settings.page.physicalPhones", icon: Smartphone, when: advancedOnly(adminPage),
+    synonyms: ["real phone", "physical phone", "真机", "usb phone", "adb", "phone for bots", "assign phone", "手机"] },
   { id: "account", owner: "account", labelKey: "settings.page.account", when: () => true,
     synonyms: ["account", "sign in", "log in", "log out", "sign out", "email", "organization", "mausbot cloud"] },
   { id: "plan", owner: "account", labelKey: "settings.page.plan", icon: CreditCard, when: (ctx) => !ctx.client && ctx.plan,

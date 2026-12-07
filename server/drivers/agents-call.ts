@@ -373,6 +373,25 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
       text: `Bots you can reach (every department; you can contact any of them):\n${lines.join("\n")}\n\nUse coordinate_bots for concrete work or, with consult: true, for advice, then end your turn. Busy teammates queue and results resume you automatically.${elsewhere}`,
     };
   }
+  // 胡扯AI 定制：能力字典——让助手知道同事有哪些面板工具能力。
+  if (name === "list_capabilities") {
+    const r = await api(`/api/internal/agents?self=${encodeURIComponent(BOT_ID)}`);
+    const bots = (r.bots as Array<Json>) ?? [];
+    const withTools = bots.filter((b) => Array.isArray(b.panelTools) && (b.panelTools as unknown[]).length);
+    if (!withTools.length) {
+      return { text: "No bot has any panel-tool capability yet. Your own capabilities are listed in your system prompt." };
+    }
+    const lines = withTools.map((b) => {
+      const tools = (b.panelTools as Array<Json>).map((tool) => {
+        const caps = Array.isArray(tool.capabilities) ? tool.capabilities.join(", ") : "";
+        return `${tool.name} (${tool.id})${caps ? ` — capabilities: ${caps}` : ""}`;
+      }).join("; ");
+      return `- ${b.name} [id: ${b.id}]: ${tools}`;
+    });
+    return {
+      text: `Panel-tool capabilities across your team:\n${lines.join("\n")}\n\nTo hand work to a teammate with a capability you lack, use coordinate_bots with their id.`,
+    };
+  }
   if (name === "list_rooms") {
     const query = new URLSearchParams({ fromBotId: BOT_ID, fromThreadId: THREAD_ID });
     const r = await api(`/api/internal/rooms?${query.toString()}`);

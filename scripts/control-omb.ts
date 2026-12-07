@@ -267,6 +267,9 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
   }
   // The driver record the app hands its own server: without it, no server may use this computer.
   if (parentEnv.OMB_TEST_DESKTOP_CUA_CONNECTION) childEnv.OMB_TEST_DESKTOP_CUA_CONNECTION = parentEnv.OMB_TEST_DESKTOP_CUA_CONNECTION;
+  // The verification harness pins "exactly one starter bot" after a fresh seed; the media-AI-team seed would add a
+  // second bot, so it stays off in fixtures by default. A recipe that tests the media team sets it to 1 explicitly.
+  childEnv.OMB_MEDIA_TEAM_SEED = parentEnv.OMB_MEDIA_TEAM_SEED === "1" ? "1" : "0";
   return childEnv;
 }
 
@@ -448,8 +451,11 @@ export async function launchVerificationServer(
     });
     const body = list.ok ? await list.json() as { bots?: Array<{ id: string }> } : null;
     const seeded = body?.bots;
-    if (!Array.isArray(seeded) || seeded.length !== 1) {
-      throw new Error(`verification fixture did not seed exactly one starter bot; see ${logPath}`);
+    // 胡扯AI 定制：开启媒体团队种子时，全新安装会多出「新媒体斗斗」，所以放行多出的 seed bot；
+    // 默认仍要求恰好一个 starter，保持既有验证基线不变。
+    const mediaSeed = parentEnv.OMB_MEDIA_TEAM_SEED === "1";
+    if (!Array.isArray(seeded) || (!mediaSeed && seeded.length !== 1) || (mediaSeed && seeded.length < 1)) {
+      throw new Error(`verification fixture did not seed the expected bots; see ${logPath}`);
     }
     const renameTimeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
     const rename = await fetch(`${url}/api/bots/${seeded[0].id}/profile`, {

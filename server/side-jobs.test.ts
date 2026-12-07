@@ -289,6 +289,16 @@ describe("who writes a small job", () => {
     expect(openrouter.calls).toEqual([]);
   });
 
+  it("runs a panel tool on the conversation's selected model and records its usage", async () => {
+    const { jobs, state, claude, codex } = setup();
+    const writer = jobs.text("panel-tool", "pi", { instance: state.instances.get("claude")! });
+    expect(writer?.via).toBe("engine");
+    await writer!.generateText("GEO audit", { model: "claude-sonnet-5" });
+    expect(claude.calls[0]).toMatchObject({ prompt: "GEO audit", options: { model: "claude-sonnet-5" } });
+    expect(state.booked[0]?.row).toMatchObject({ botId: "pi", instanceId: "claude", model: "claude-sonnet-5" });
+    expect(codex.calls).toEqual([]);
+  });
+
   it("asks the helper for the model the setting names, and for its own default otherwise", async () => {
     const named = setup({ helper: { instanceId: "openrouter", model: "openai/gpt-5.4-mini" } });
     await named.jobs.text("memory", "pi")!.generateText("p");

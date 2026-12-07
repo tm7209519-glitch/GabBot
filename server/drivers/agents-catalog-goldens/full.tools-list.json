@@ -237,6 +237,15 @@
       }
     },
     {
+      "name": "list_capabilities",
+      "description": "List every bot's panel-tool capabilities: which bot has which capabilities (like content-harvest or lead-mining), and the panel tools behind them. Call this to find a teammate with a capability you lack; then use coordinate_bots to hand the work to them. You already know your own capabilities from your system prompt.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
+    },
+    {
       "name": "usage_limits",
       "description": "AI subscription limits and reset times by default. With scope bot, read this bot's visible tokens, estimated cost and usage cap headroom. Bot periods use UTC.",
       "inputSchema": {

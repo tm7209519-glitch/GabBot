@@ -19,7 +19,7 @@ import { newBotDefaultsSchema, type NewBotDefaults } from "./new-bot-defaults.ts
 import { replaySettings } from "./replay-settings.ts";
 import { EFFORT_LEVELS, type EffortLevel } from "../shared/wire.ts";
 import { isModelVariant, type InstanceConfigMap, type McpServerSpec, type ModelSelection } from "./contracts.ts";
-import { API_KEY_FLEET, DEFAULT_FLEET, OPENAI_API_INSTANCE, OPENROUTER_API_INSTANCE, CLAUDE_API_INSTANCE, PRODUCT_FLEET_ADDITIONS } from "./instance-fleets.ts";
+import { API_KEY_FLEET, DEFAULT_FLEET, OPENAI_API_INSTANCE, OPENAI_COMPAT_INSTANCE, OPENROUTER_API_INSTANCE, CLAUDE_API_INSTANCE, PRODUCT_FLEET_ADDITIONS } from "./instance-fleets.ts";
 export { CLAUDE_API_INSTANCE, OPENAI_API_INSTANCE, OPENROUTER_API_INSTANCE, XAI_API_INSTANCE } from "./instance-fleets.ts";
 import { DEFAULT_WINDOW_MINUTES, MAX_WINDOW_MINUTES } from "./cache-keepwarm.ts";
 import { PROVIDER_ICON_PRESETS, providerIconError } from "../shared/provider-icon.ts";
@@ -1160,20 +1160,13 @@ export function instanceConfigs(cfg: AppConfig): InstanceConfigMap {
     map[id] = entry;
     const environment = { ...entry.environment };
     const builtIn = API_KEY_FLEET[id];
+    // The built-in channel ships with an address like any fleet engine, so that address is its default, not a pin.
     const routingDefaults = builtIn?.driver === entry.driver
       ? builtIn.config as { url?: string; apiKeyEnv?: string } | undefined
-      : undefined;
-    const ownsRouting = instanceOwnsRouting(cfg, entry, routingDefaults);
-    if (!ownsRouting) {
-      for (const [key, value] of injectedEnvironment(cfg, id, entry.driver)) environment[key] = value;
-    }
-    entry.environment = environment;
-    if (entry.driver === "groq" && cfg.groq?.url && !ownsRouting) {
-      entry.config = { ...entry.config as object, url: cfg.groq.url };
-    }
-    if (entry.driver === "meta" && cfg.meta?.url && !ownsRouting) {
-      entry.config = { ...entry.config as object, url: cfg.meta.url };
-    }
+      : id === OPENAI_COMPAT_INSTANCE
+        ? { url: cfg.openaiCompat?.url || (DEFAULT_FLEET[OPENAI_COMPAT_INSTANCE]?.config as { url?: string } | undefined)?.url }
+        : undefined;
+    // Before ownsRouting: the built-in channel's address is the one typed in Settings, so it is not routing of its own.
     if (entry.driver === "openai-compat" && cfg.openaiCompat && id !== OPENAI_API_INSTANCE && id !== OPENROUTER_API_INSTANCE) {
       const defaults: Record<string, string> = {};
       if (cfg.openaiCompat.url) defaults.url = cfg.openaiCompat.url;
@@ -1184,13 +1177,33 @@ export function instanceConfigs(cfg: AppConfig): InstanceConfigMap {
         const current =
           typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
         const merged = { ...current };
+        // The fleet entry ships an address and a model for it; a model belongs to the address that listed it, so the
+        // shipped one leaves with its address unless the person named another.
+        if (id === OPENAI_COMPAT_INSTANCE && cfg.openaiCompat.url) {
+          const was = typeof current.url === "string" ? current.url.replace(/\/+$/, "") : "";
+          const moved = was !== cfg.openaiCompat.url.replace(/\/+$/, "");
+          const shipped = (DEFAULT_FLEET[OPENAI_COMPAT_INSTANCE]?.config as { model?: string } | undefined)?.model;
+          merged.url = cfg.openaiCompat.url;
+          if (moved && !cfg.openaiCompat.model && merged.model === shipped) delete merged.model;
+        }
         for (const [k, v] of Object.entries(defaults)) {
           // An empty provider means "no upstream pin"; never fill it from the workspace.
           if (k === "provider" && typeof merged[k] === "string") continue;
-          if (typeof merged[k] !== "string" || !(merged[k] as string).trim()) merged[k] = v;
+          if (id === OPENAI_COMPAT_INSTANCE || typeof merged[k] !== "string" || !(merged[k] as string).trim()) merged[k] = v;
         }
         entry.config = merged;
       }
+    }
+    const ownsRouting = instanceOwnsRouting(cfg, entry, routingDefaults);
+    if (!ownsRouting) {
+      for (const [key, value] of injectedEnvironment(cfg, id, entry.driver)) environment[key] = value;
+    }
+    entry.environment = environment;
+    if (entry.driver === "groq" && cfg.groq?.url && !ownsRouting) {
+      entry.config = { ...entry.config as object, url: cfg.groq.url };
+    }
+    if (entry.driver === "meta" && cfg.meta?.url && !ownsRouting) {
+      entry.config = { ...entry.config as object, url: cfg.meta.url };
     }
   }
   return map;

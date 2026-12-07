@@ -205,6 +205,13 @@ const TOOL_DEFINITIONS = [
       "List every other bot (agent) you can contact, in every department, with its department, model and current status. Call this to discover exact teammate IDs before assigning work or asking advice with coordinate_bots.",
     inputSchema: { type: "object", properties: {} },
   },
+  {
+    // 胡扯AI 定制：能力字典工具——让所有助手知道「同事有哪些面板工具能力」。
+    name: "list_capabilities",
+    description:
+      "List every bot's panel-tool capabilities: which bot has which capabilities (like content-harvest or lead-mining), and the panel tools behind them. Call this to find a teammate with a capability you lack; then use coordinate_bots to hand the work to them. You already know your own capabilities from your system prompt.",
+    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+  },
   USAGE_LIMITS_TOOL_DEFINITION,
   {
     name: "list_rooms",

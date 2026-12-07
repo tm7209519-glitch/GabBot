@@ -28,6 +28,7 @@ import type { hostedModelPolicy } from "../hosted-models.ts";
 import { heldFrom } from "../host/room-reads.ts";
 import { unreadTargetTask } from "../task-record.ts";
 import { MAX_MCP_SERVERS, mcpServerNameError } from "../mcp-registry.ts";
+import { getPanelTool, panelToolIdError } from "../panel-tools.ts";
 import { mainThreadChoicePatch } from "../main-thread.ts";
 import type { MemoryUpkeep } from "../memory-upkeep.ts";
 import { phoneAppsFor } from "../phones/access.ts";
@@ -381,6 +382,22 @@ export function createBotPatchRoutes(deps: BotPatchRouteDeps): RouteHandler {
       if (body.memoryUpkeep !== undefined) {
         if (typeof body.memoryUpkeep !== "boolean") return json(res, 400, { error: "memoryUpkeep must be true or false" });
         patch.memoryUpkeep = body.memoryUpkeep;
+      }
+      // 胡扯AI 定制：panelTools —— bot 开启的面板工具 id 列表。null/[] 清空；否则必须是已注册面板工具 id。
+      if (body.panelTools !== undefined) {
+        if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
+          return json(res, 401, { error: "unauthorized: this session has expired or was revoked" });
+        }
+        if (body.panelTools === null) {
+          patch.panelTools = undefined;
+        } else if (!Array.isArray(body.panelTools) || body.panelTools.some((t: unknown) => typeof t !== "string" || panelToolIdError(t) !== null)) {
+          return json(res, 400, { error: "panelTools must be a list of panel tool ids, or null" });
+        } else {
+          const requested = [...new Set(body.panelTools as string[])];
+          const unknown = requested.filter((id) => getPanelTool(id) === null);
+          if (unknown.length) return json(res, 400, { error: `unknown panel tool: ${unknown.join(", ")}` });
+          patch.panelTools = requested;
+        }
       }
       let memoryModel: MemoryModelSelection | undefined;
       if (body.memoryModel !== undefined) {

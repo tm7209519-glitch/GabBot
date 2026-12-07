@@ -4,6 +4,8 @@ import { AppPage, AppearancePage, GeneralPage } from "./AppPages";
 import { DataPage, ImportExportPage, InstallationsPage, PeoplePage, SpendingPage, VaultPage } from "./DataPages";
 import { DevicesPage } from "./DevicesPage";
 import { FeaturesPage } from "./FeaturesPage";
+import { PanelToolsPage } from "./PanelToolsPage";
+import { PhysicalPhonesPage } from "./PhysicalPhonesPage";
 import { AiPage, BotsPage, DesktopsPage, OverviewPage } from "./PlacePages";
 import { StoragePage } from "./StoragePage";
 
@@ -26,6 +28,8 @@ const PAGES: Record<SettingsPageId, () => React.ReactNode> = {
   general: GeneralPage,
   appearance: AppearancePage,
   features: FeaturesPage,
+  panelTools: PanelToolsPage,
+  physicalPhones: PhysicalPhonesPage,
 };
 
 export function SettingsPageBody({ page }: { page: SettingsPageId }) {

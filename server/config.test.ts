@@ -1193,6 +1193,18 @@ describe("default fleet", () => {
     });
   });
 
+  it("follows the Settings address for the built-in channel, and drops the shipped model when only the address moves", () => {
+    const address = "https://ark.example.test/api/coding/v3";
+    const moved = instanceConfigs({ openaiCompat: { url: address } });
+    expect(moved.openaiCompat!.config).toEqual({ url: address });
+
+    const named = instanceConfigs({ openaiCompat: { url: address, model: "chosen-model" } });
+    expect(named.openaiCompat!.config).toEqual({ url: address, model: "chosen-model" });
+
+    const shipped = instanceConfigs({});
+    expect(shipped.openaiCompat!.config).toMatchObject({ model: "DeepSeek-V4.1-Flash" });
+  });
+
   it("keeps an explicit empty routing provider while other instances inherit the workspace pin", () => {
     const config: AppConfig = {
       openaiCompat: { provider: "workspace-provider" },

@@ -112,7 +112,7 @@ describe("PhysicalPhoneSection", () => {
   it("binds the phone to this bot, and unbinds it again", async () => {
     const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } }));
     vi.stubGlobal("fetch", fetchMock);
-    const bound = open(status({ phones: [{ ...PHONE, boundBotId: "bot-7" }] }));
+    const bound = open(status({ phones: [{ ...PHONE, boundBotIds: ["bot-7"] }] }));
 
     await act(async () => {
       byText(bound, "Stop using")!.click();
@@ -122,10 +122,11 @@ describe("PhysicalPhoneSection", () => {
     expect(JSON.parse(String(sent?.body))).toEqual({ serial: null });
   });
 
-  it("keeps one bot out of another bot's phone", () => {
-    const node = open(status({ phones: [{ ...PHONE, boundBotId: "bot-9" }] }));
-    expect(node.textContent).toContain("Another bot uses this phone");
-    expect(byText(node, "Use for this bot")).toBeUndefined();
+  it("still lets this bot use a phone another bot already uses", () => {
+    // One phone drives several bots now; "another bot uses this phone" is no longer a refusal.
+    const node = open(status({ phones: [{ ...PHONE, boundBotIds: ["bot-9"] }] }));
+    expect(node.textContent).not.toContain("Another bot uses this phone");
+    expect(byText(node, "Use for this bot")).not.toBeUndefined();
   });
 
   it("shows a flagged phone, and lets the person clear the flag", async () => {

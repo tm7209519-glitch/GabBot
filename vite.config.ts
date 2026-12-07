@@ -18,6 +18,27 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 const workers = Number(process.env.OMB_VITEST_WORKERS) || 1;
 const page = (file: string) => fileURLToPath(new URL(file, import.meta.url));
 
+/** 独立面板工具的 React / UI 共享入口：开发走 Vite，生产作为单独入口打包。 */
+const PANEL_TOOL_RUNTIME = "/src/panel-tools/runtime.ts";
+function panelToolRuntime(): Plugin {
+  return {
+    name: "panel-tool-runtime",
+    config: () => ({ build: { rollupOptions: { input: page("index.html") } } }),
+    configureServer: (server) => {
+      server.middlewares.use((req, _res, next) => {
+        if (req.url === "/panel-tools/runtime.js") req.url = PANEL_TOOL_RUNTIME;
+        next();
+      });
+    },
+    configurePreviewServer: (server) => {
+      server.middlewares.use((req, _res, next) => {
+        if (req.url === "/panel-tools/runtime.js") req.url = PANEL_TOOL_RUNTIME;
+        next();
+      });
+    },
+  };
+}
+
 /** The window's rail of places loads /rail: rail.html, its own small page, in development as from the server. */
 function railPage(): Plugin {
   const rewrite: Connect.NextHandleFunction = (req, _res, next) => {
@@ -45,7 +66,7 @@ const include = [
 ];
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), railPage()],
+  plugins: [react(), tailwindcss(), railPage(), panelToolRuntime()],
   build: {
     rollupOptions: { input: { index: page("./index.html"), rail: page("./rail.html") } },
   },

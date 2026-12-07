@@ -73,6 +73,23 @@ if (startsServer) {
   let connections = 0;
   let viewer;
   let control;
+  // The rest of the video goes out once the control connection is taken (a lane that keeps its forward for the session's
+  // life, as the real scrcpy protocol requires), and again — piped — for a caller that reaches the remove server.
+  // The viewer socket starts paused (the session reads its first byte before handing it over), so delivery waits for
+  // the socket to be resumed: writing into a paused socket fills the kernel buffer and stalls mid-stream.
+  let delivered = false;
+  const deliverRest = () => {
+    if (delivered || !viewer) return;
+    delivered = true;
+    const whenReadable = () => {
+      if (viewer.destroyed) return;
+      if (viewer.isPaused()) return void setTimeout(whenReadable, 25);
+      writeInTurns(viewer, video.subarray(1), () => {
+        if (mode === "hangs-up") viewer.end();
+      });
+    };
+    whenReadable();
+  };
   const phone = createServer((socket) => {
     connections += 1;
     socket.on("error", () => {});
@@ -93,6 +110,11 @@ if (startsServer) {
           writeFileSync(state("control.closed"), "");
           process.exit();
         });
+        // A lane that keeps its forward for the session's life never removes it, so the video has to flow here.
+        deliverRest();
+        // A phone that resets its control connection as soon as it takes it: the lane must survive that without an
+        // uncaught error. It used to be driven from the remove server, which a keep-forward lane never reaches.
+        if (mode === "resets-control") socket.resetAndDestroy();
       }
     }
   }).listen(port, "127.0.0.1", () => {
@@ -101,15 +123,17 @@ if (startsServer) {
   let removed = false;
   const forwardRemoved = createServer((socket) => {
     socket.on("error", () => {});
-    if (removed) return void socket.pipe(viewer, { end: false });
-    removed = true;
-    // Like adb, which takes no connection to a forward it has removed.
-    phone.close();
-    writeInTurns(viewer, video.subarray(1), () => {
-      if (mode === "hangs-up") viewer.end();
-      if (mode === "resets-control") control.resetAndDestroy();
-      socket.end();
-    });
+    // A lane that keeps its forward reaches this server from every later `forward --remove` (which the session's end()
+    // still sends) and — through the test's `phone.send` — as the way to push more video. Both are the same thing now:
+    // pipe the bytes to the viewer, and stop the phone server only the first time.
+    if (!removed) {
+      removed = true;
+      phone.close();
+      deliverRest();
+      if (mode === "resets-control") control?.resetAndDestroy();
+    }
+    socket.pipe(viewer, { end: false });
+    socket.on("data", () => {});
   }).listen(0, "127.0.0.1", () => {
     writeFileSync(state(`remove-${port}`), String(forwardRemoved.address().port));
   });
