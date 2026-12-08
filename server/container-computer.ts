@@ -32,6 +32,7 @@ import {
   type DockerHardeningConfig,
   type HostUser,
 } from "./container-isolation.ts";
+import { engineHostPath } from "./container-host-path.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { runtimeHealthy } from "./container-runtime-probe.ts";
 import { canProbeLocalVmDesktop } from "./local-vm-availability.ts";
@@ -570,11 +571,8 @@ export async function containerComputerStatus(
         normalizeImageId(detail?.Image) === status.image_id;
       status.managed = containerOwnershipLabelsMatch(detail?.Config?.Labels, target);
       if (status.managed) raisePidsLimit(target.containerName, detail?.HostConfig?.PidsLimit, runner.bind(null, status.runtime));
-      status.persistence = dockerWorkspaceMountIsSafe(
-        detail?.Mounts,
-        platform,
-        target.workspaceDir,
-      ) ? "durable" : "unsafe";
+      const mountSafe = dockerWorkspaceMountIsSafe(detail?.Mounts, platform, engineHostPath(target.workspaceDir));
+      status.persistence = mountSafe ? "durable" : "unsafe";
       status.security = (
         status.runtime === "podman"
           ? podmanSecurityIsHardened(detail?.HostConfig, detail?.EffectiveCaps, detail?.BoundingCaps, {
@@ -813,8 +811,8 @@ export function containerRunArgs(
   common.push(
     "--mount",
     runtime === "podman"
-      ? `type=bind,source=${dockerPath(target.workspaceDir)},target=${VM_WORKSPACE_GUEST},relabel=private`
-      : `type=bind,source=${dockerPath(target.workspaceDir)},target=${VM_WORKSPACE_GUEST}`,
+      ? `type=bind,source=${engineHostPath(target.workspaceDir)},target=${VM_WORKSPACE_GUEST},relabel=private`
+      : `type=bind,source=${engineHostPath(target.workspaceDir)},target=${VM_WORKSPACE_GUEST}`,
     "-e",
     `VNC_PW=${password}`,
     "-p",
@@ -842,17 +840,6 @@ async function ensureVmWorkspace(platform: NodeJS.Platform, target: LocalVmTarge
 
 function baseImagePullArgs(runtime: Runtime): string[] {
   return runtime === "container" ? ["image", "pull", BASE_IMAGE] : ["pull", BASE_IMAGE];
-}
-
-/** A bind mount path the engine can actually resolve.
- *
- *  When docker runs inside WSL (`DOCKER_HOST` points at it), a Windows path means nothing to that daemon — it needs the
- *  `/mnt/<drive>/` form. Docker Desktop's own engine takes the Windows path as-is, so this only rewrites when the daemon
- *  is reached over TCP. */
-function dockerPath(path: string): string {
-  if (!process.env.DOCKER_HOST) return path;
-  const match = /^([A-Za-z]):[\\/](.*)$/.exec(path);
-  return match ? `/mnt/${match[1]!.toLowerCase()}/${match[2]!.replace(/\\/g, "/")}` : path;
 }
 
 async function prepareManagedImage(runtime: Runtime, runner: CommandRunner): Promise<void> {

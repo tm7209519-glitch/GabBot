@@ -20,6 +20,8 @@ export const SETTINGS_PAGE_IDS = [
   "general",
   "appearance",
   "privacy",
+  "panelTools",
+  "physicalPhones",
 ] as const satisfies readonly SettingsPageId[];
 
 const SETTINGS_PAGE_SET = new Set<string>(SETTINGS_PAGE_IDS);
