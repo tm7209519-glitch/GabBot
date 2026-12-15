@@ -130,6 +130,11 @@
 
 `hostCapabilities: ["model"]` 的 6 个（GEOFlow、账号监控、抖转微、私信中心、项目中枢、数字人口播）可以反向调用宿主模型做改写/判定，其余纯本地计算。
 
+本机服务由宿主托管：工具在自己的 `manifest.json` 里用 `services` 声明启动命令、工作目录与就绪地址，宿主启动后按
+当前分配拉起、探活、崩了重试三次，退出时收掉（`server/panel-tool-services.ts`），不需要谁先手动 `pnpm serve`。
+现在声明了服务的是项目中枢（`node service/index.mjs`，`F:/tools/project-hub`，`127.0.0.1:8791`）；其余工具的地址仍由
+各自进程或 MCP 服务器提供。日志：`~/.openmausbot/logs/panel-tools/<工具>.<服务>.log`。
+
 ### 4.1 面板工具 → 助手 绑定矩阵
 
 来源 `bots.json → panelTools`：

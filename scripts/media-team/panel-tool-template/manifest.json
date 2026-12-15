@@ -7,6 +7,7 @@
   "entry": "panel.js",
   "styles": ["panel.css"],
   "mcpServers": [],
+  "services": [],
   "hostCapabilities": [],
   "position": "before-computer",
   "defaultEnabled": false

@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { buildCapabilityDictionary, getPanelTool, listPanelTools, panelToolsForBot, removePanelTool, renamePanelTool, upsertPanelTool } from "../panel-tools.ts";
 import { installPanelToolPackage, PANEL_TOOL_IMPORT_BODY_LIMIT, parsePanelToolPackage, readPanelToolPackageFile } from "../panel-tool-package.ts";
+import type { PanelToolServicesHost, PanelToolServiceState } from "../panel-tool-services.ts";
 import { ownerOrAdmin, type RequestAuth } from "../request-auth.ts";
 import type { ModelSelection } from "../../packages/phone-protocol/src/wire.ts";
 import type { Store } from "../store.ts";
@@ -34,6 +35,13 @@ export interface PanelToolRouteDeps {
   wireBot(bot: { id: string }): unknown;
   mayUse(auth: RequestAuth, botId: string): boolean;
   invokeModel(input: PanelToolModelInput): Promise<PanelToolModelResult>;
+  /**
+   * 面板工具声明的本地服务：宿主启动后自动拉起，这里给出状态与手动重试。
+   * 缺省表示本服务器不管这些服务（例如验证 fixture）。
+   */
+  services?: Pick<PanelToolServicesHost, "sync" | "start" | "stop" | "restart" | "states">;
+  /** 工具清单变了（导入、删除）：宿主据此重登记它声明的 MCP 服务器。 */
+  onToolsChanged?: () => void;
 }
 
 const modelSchema = z.object({
@@ -53,6 +61,31 @@ export function createPanelToolRoutes(deps: PanelToolRouteDeps): RouteHandler {
 
     if (method === "GET" && path === "/api/panel-tools/capabilities") {
       return json(res, 200, { capabilities: buildCapabilityDictionary(store.bots) });
+    }
+
+    // 面板工具的本地服务状态：面板自己可以据此显示「启动中 / 就绪 / 失败」并给重试按钮。
+    if (method === "GET" && path === "/api/panel-tools/services") {
+      return json(res, 200, { services: deps.services?.states() ?? [] });
+    }
+
+    // 手动启动 / 停止 / 重启某个工具声明的服务。自动启动走宿主启动流程，这里只用于排障与重试。
+    const serviceAction = method === "POST"
+      ? path.match(/^\/api\/panel-tools\/([a-z0-9]+(?:-[a-z0-9]+)*)\/services\/([a-z0-9]+(?:-[a-z0-9]+)*)\/(start|stop|restart)$/)
+      : null;
+    if (serviceAction) {
+      if (!admin) return json(res, 403, { error: "forbidden: only the owner or an admin may start panel tool services" });
+      const host = deps.services;
+      if (!host) return json(res, 503, { error: "this server does not run panel tool services" });
+      const [, toolId, serviceId, action] = serviceAction as unknown as [string, string, string, "start" | "stop" | "restart"];
+      const tool = getPanelTool(toolId);
+      if (!tool) return json(res, 404, { error: "no such panel tool" });
+      if (!tool.services?.some((service) => service.id === serviceId)) return json(res, 404, { error: "no such panel tool service" });
+      const current = (): PanelToolServiceState | null =>
+        host.states().find((one) => one.toolId === toolId && one.serviceId === serviceId) ?? null;
+      const state = action === "stop"
+        ? await host.stop(toolId, serviceId).then(current)
+        : action === "restart" ? await host.restart(toolId, serviceId) : await host.start(toolId, serviceId);
+      return json(res, 200, { service: state ?? current() });
     }
 
     // 仅 owner/admin 导入的工具可被加载；不按助手参数返回内容，避免借只读接口枚举文件系统。
@@ -105,12 +138,16 @@ export function createPanelToolRoutes(deps: PanelToolRouteDeps): RouteHandler {
             ...(pkg.manifest.webUrl ? { webUrl: pkg.manifest.webUrl } : {}),
             styles: pkg.manifest.styles,
             mcpServers: pkg.manifest.mcpServers,
+            services: pkg.manifest.services,
             hostCapabilities: pkg.manifest.hostCapabilities,
             position: pkg.manifest.position,
             codeHash,
             defaultEnabled: pkg.manifest.defaultEnabled,
             source: `package:${pkg.id}@${pkg.manifest.version}`,
           });
+          // 新导入的工具可能声明了本地服务：按当前分配把它拉起来（没有分配就先不动）。
+          void deps.services?.sync().catch(() => {});
+          deps.onToolsChanged?.();
           return json(res, 201, { tool });
         } catch (error) {
           // 注册失败不报告安装成功；文件仍在受控安装目录，可由下一次导入重试。
@@ -174,6 +211,9 @@ export function createPanelToolRoutes(deps: PanelToolRouteDeps): RouteHandler {
       const { panelToolPackageDirectory } = await import("../panel-tool-package.ts");
       const { rmSync } = await import("node:fs");
       rmSync(panelToolPackageDirectory(id), { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      // 工具没了，它声明的服务也该收掉。
+      void deps.services?.sync().catch(() => {});
+      deps.onToolsChanged?.();
       return json(res, 200, { ok: true });
     }
 
@@ -187,6 +227,8 @@ export function createPanelToolRoutes(deps: PanelToolRouteDeps): RouteHandler {
       const unknown = ids.filter((id) => getPanelTool(id) === null);
       if (unknown.length) return json(res, 400, { error: `unknown panel tool: ${unknown.join(", ")}` });
       store.patchBot(botId, { panelTools: ids });
+      // 分配变了意味着「谁在用这个工具」变了：同步它的本地服务。
+      void deps.services?.sync().catch(() => {});
       return json(res, 200, { panelTools: ids, tools: panelToolsForBot(ids) });
     }
 

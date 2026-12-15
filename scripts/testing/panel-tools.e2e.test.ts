@@ -1,7 +1,12 @@
 // 面板工具导入与升级：在隔离 fixture 里验证真实的 owner API、ESM 资源和助手能力注入。
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { launchVerificationServer } from "../control-omb.ts";
 import type { PanelTool } from "../../server/panel-tools.ts";
+import type { PanelToolServiceState } from "../../server/panel-tool-services.ts";
 
 interface BotInfo { id: string; threadId: string; panelTools?: string[]; modelSelection: { instanceId: string; model: string } }
 interface Capability { botId: string; capabilities: string[]; panelTools: string[] }
@@ -81,5 +86,71 @@ it("导入 ESM 工具包，按助手开启，升级保留分配并更新能力",
     expect(traversal.status).toBe(404);
   } finally {
     await fixture.close();
+  }
+}, 180_000);
+
+it("工具声明的本地服务随分配自动拉起，撤回分配后收掉", async () => {
+  const port = await new Promise<number>((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      const found = typeof address === "object" && address ? address.port : 0;
+      probe.close(() => resolve(found));
+    });
+  });
+  const cwd = mkdtempSync(join(tmpdir(), "panel-tool-service-e2e-"));
+  const fixture = await launchVerificationServer();
+  const url = fixture.info.url;
+  const api = async <T>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> => {
+    const response = await fetch(`${url}${path}`, {
+      method,
+      headers: { "content-type": "application/json", origin: url },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    return { status: response.status, body: await response.json() as T };
+  };
+  const states = async (): Promise<PanelToolServiceState[]> =>
+    (await api<{ services: PanelToolServiceState[] }>("GET", "/api/panel-tools/services")).body.services;
+  const until = async (want: (state: PanelToolServiceState) => boolean): Promise<PanelToolServiceState> => {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      const found = (await states()).find((state) => state.toolId === "demo-panel" && want(state));
+      if (found) return found;
+      await new Promise((done) => setTimeout(done, 200));
+    }
+    throw new Error(`服务的状态没有到达预期：${JSON.stringify(await states())}`);
+  };
+  try {
+    const declared = {
+      ...manifest("1.0.0"),
+      services: [{
+        id: "hub", command: process.execPath,
+        args: ["-e", "const http=require('node:http');http.createServer((q,s)=>{s.writeHead(200);s.end('ok')}).listen(Number(process.env.PORT),'127.0.0.1');"],
+        cwd, env: { PORT: String(port) }, readyUrl: `http://127.0.0.1:${port}/`, readyTimeoutMs: 30_000,
+      }],
+    };
+    const imported = await api<{ tool: PanelTool }>("POST", "/api/panel-tools/import", {
+      id: "demo-panel", manifest: declared, files: { ...files("1.0.0", "v1"), "manifest.json": JSON.stringify(declared) },
+    });
+    expect(imported.status).toBe(201);
+    expect(imported.body.tool.services).toMatchObject([{ id: "hub", command: process.execPath, readyUrl: `http://127.0.0.1:${port}/` }]);
+
+    // 没有分配给任何助手时不启动：工具装了不代表有人在用。
+    expect(await states()).toEqual([]);
+
+    const { body: { bots } } = await api<{ bots: BotInfo[] }>("GET", "/api/bots");
+    await api("PUT", `/api/bots/${bots[0]!.id}/panel-tools`, { panelTools: ["demo-panel"] });
+    const ready = await until((state) => state.status === "ready" || state.status === "failed");
+    expect(ready.status).toBe("ready");
+    await expect(fetch(`http://127.0.0.1:${port}/`).then((response) => response.text())).resolves.toBe("ok");
+
+    await api("PUT", `/api/bots/${bots[0]!.id}/panel-tools`, { panelTools: [] });
+    await until((state) => state.status === "stopped");
+    await expect(fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(500) })).rejects.toThrow();
+  } finally {
+    await fixture.close();
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 }, 180_000);

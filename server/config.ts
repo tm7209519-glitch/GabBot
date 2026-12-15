@@ -1030,7 +1030,7 @@ const sameUrl = (a: string, b: string) => a.trim().replace(/\/+$/u, "") === b.tr
 export function instanceOwnsRouting(
   cfg: AppConfig,
   entry: { driver: string; config?: unknown; environment?: Record<string, string> },
-  routingDefaults?: { url?: string; apiKeyEnv?: string },
+  routingDefaults?: { url?: string; apiKeyEnv?: string; defaultUrl?: string },
 ): boolean {
   const config = typeof entry.config === "object" && entry.config !== null && !Array.isArray(entry.config)
     ? entry.config as Record<string, unknown>
@@ -1043,10 +1043,15 @@ export function instanceOwnsRouting(
     case "claudeAgent":
       return claudeInstanceOwnsRouting(entry.environment);
     case "openai-compat":
+      // The fleet's own shipped address is a default, like the built-in channel's: an instance still wearing it
+      // is the workspace's channel, so the workspace key reaches it instead of being withheld as "its own routing".
       return own(config.key) || own(entry.environment?.OPENAI_COMPAT_API_KEY)
         || own(entry.environment?.[compatKeyEnv])
         || (own(config.apiKeyEnv) && config.apiKeyEnv !== compatKeyEnv)
-        || ownUrl(routingDefaults?.url || cfg.openaiCompat?.url || process.env.OPENAI_COMPAT_URL || "https://openrouter.ai/api/v1");
+        || ownUrl(
+          routingDefaults?.url || cfg.openaiCompat?.url || process.env.OPENAI_COMPAT_URL || "https://openrouter.ai/api/v1",
+          routingDefaults?.defaultUrl,
+        );
     case "mistral":
       return own(entry.environment?.MISTRAL_API_KEY) || ownUrl("https://api.mistral.ai/v1");
     case "cerebras": return own(entry.environment?.CEREBRAS_API_KEY) || ownUrl("https://api.cerebras.ai/v1");
@@ -1127,7 +1132,10 @@ export function instanceConfigs(cfg: AppConfig): InstanceConfigMap {
     const routingDefaults = builtIn?.driver === entry.driver
       ? builtIn.config as { url?: string; apiKeyEnv?: string } | undefined
       : id === OPENAI_COMPAT_INSTANCE
-        ? { url: cfg.openaiCompat?.url || (DEFAULT_FLEET[OPENAI_COMPAT_INSTANCE]?.config as { url?: string } | undefined)?.url }
+        ? {
+          url: cfg.openaiCompat?.url || (DEFAULT_FLEET[OPENAI_COMPAT_INSTANCE]?.config as { url?: string } | undefined)?.url,
+          defaultUrl: (DEFAULT_FLEET[OPENAI_COMPAT_INSTANCE]?.config as { url?: string } | undefined)?.url,
+        }
         : undefined;
     const ownsRouting = instanceOwnsRouting(cfg, entry, routingDefaults);
     // Before ownsRouting: the built-in channel's address is the one typed in Settings, so it is not routing of its own.

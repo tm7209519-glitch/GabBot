@@ -629,6 +629,12 @@ import { createConfigRoutes } from "./routes/config.ts"; import { createBoatSign
 import { createInstanceRoutes } from "./routes/instances.ts";
 import { createMcpConfig } from "./host/mcp-config.ts";
 import { createMcpServerRoutes } from "./routes/mcp-servers.ts";
+import { createPanelToolRoutes, PANEL_TOOL_MODEL_TIMEOUT_MS } from "./routes/panel-tools.ts";
+import { listPanelTools, panelToolsForBot, panelToolsSystemPrompt } from "./panel-tools.ts";
+import { createPanelToolServices } from "./panel-tool-services.ts";
+import { panelToolMcpSync } from "./panel-tool-mcp.ts";
+import { relayFrame } from "./browser-relay.ts";
+import { keepFirefoxProfileBeforeRemove } from "./local-vm-profiles.ts";
 import { teamAdminSummary } from "./cloud-team-admin.ts"; import { createConnectionHealthHost } from "./host/connection-health-host.ts"; import { teamVaultReport } from "./host/team-vault-report.ts"; import { createBitwardenVault } from "./host/bitwarden-vault.ts"; import { createBitwardenSecrets } from "./host/bitwarden-secrets.ts";
 import { createSetupImportRoutes } from "./routes/setup-import.ts";
 import { createComputerRoutes } from "./routes/computers.ts";
@@ -2965,6 +2971,7 @@ function previewSystemPrompt(bot: BotRecord) {
     teamAvailabilityPart(agentsMounted && coordination ? peers : []),
     { id: "memory-rules", label: "How memory works", text: memoryRulesPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }) }, { id: "memory", label: "Memory", text: memoryNotesPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }) },
     { id: "skills", label: "Skills index", text: privateWorkspace ? skillsHost.skillsIndex(bot, undefined, instance) : "" },
+    { id: "panel-tools", label: "Panel tools", text: panelToolsSystemPrompt(bot.panelTools) },
   ], agentsMounted ? { env: agentsToolBridgeEnv(cfg, bot, instance && turnEngine(instance, providerConfigs(), registry.lastSnapshot(instance.instanceId), bot.cwd ?? undefined)) } : undefined, { phoneSerial: phoneLanes.serialFor(bot.id), replyStyle: bot.replyStyle, rules: cfg.everyBotRules, pagesOff: bot.toolsOff?.includes("pages") });
   const totalBytes = built.sections.reduce((n, s) => n + s.bytes, 0);
   return {
@@ -8282,6 +8289,7 @@ async function beginTurn(
         // liveBot predates awaited setup work; an assignment PUT in that window must still reach this prompt.
         { id: "skills", label: "Skills index", text: privateWorkspace ? skillsHost.skillsIndex(store.bot(bot.id) ?? bot, threadId, instance, cwd ?? null)
           : skillsHost.vmProjectIndex(store.bot(bot.id) ?? bot, threadId, instance, !CLOUD_HOME && !guestConfined && !linkLimited && !confined && computerKind === "vm" && integrations.agents?.env?.OMB_LOCAL_VM === "1" ? localVmTargetForStatus(bot.id, threadId).workspaceDir : undefined) },
+        { id: "panel-tools", label: "Panel tools", text: panelToolsSystemPrompt((liveBot ?? bot).panelTools) },
         { id: "skill-instructions", label: "Skill instructions", text: skillInstructions },
         { id: "playbooks", label: "Playbooks", text: packagePlaybooks },
         { id: "webhook", label: "Webhook provenance", text: opts?.automationSource === "webhook" ? WEBHOOK_PROMPT : opts?.automationSource === "api" ? (botApiThread(threadId) ? BOT_API_PROMPT : BOT_API_OWNER_PROMPT) : "" },
@@ -10035,6 +10043,7 @@ async function runClaimedGroupMemberTurn(
     { id: "memory-rules", label: "How memory works", text: memoryRulesPrompt(teamHost.layer(bot.id, threadId), roomMemoryOpts) }, { id: "memory", label: "Memory", text: roomMemory ? `\n${roomMemory.trim()}` : "" },
     { id: "skills", label: "Skills index", text: workspace ? skillsHost.skillsIndex(bot, threadId, instance, cwd ?? null)
       : skillsHost.vmProjectIndex(readyBot, threadId, instance, !CLOUD_HOME && !roomGuestConfined && !roomLinkLimited && integrations.agents?.env?.OMB_LOCAL_VM === "1" ? roomVmTarget?.workspaceDir : undefined, readyGroup.cwd ?? null) },
+    { id: "panel-tools", label: "Panel tools", text: panelToolsSystemPrompt((store.bot(bot.id) ?? bot).panelTools) },
     { id: "skill-instructions", label: "Skill instructions", text: renderSkillInstructions(selectedSkills, { includeRoot: Boolean(workspace) }) },
     { id: "playbooks", label: "Playbooks", text: installedPlaybookInstructions(text, bot.playbooks) },
   ], integrations.agents, { rules: cfg.everyBotRules, pagesOff: (store.bot(bot.id) ?? bot).toolsOff?.includes("pages") });
@@ -12227,6 +12236,45 @@ ROUTES.push(createMcpServerRoutes({
   mcpServerResponse, savedCustomDomain, appCatalog: chatAppsMcp, config: mcpConfig, lender: sessionLendingPrincipal, connectionHealth, ownsVault: () => !CLOUD_TEAM && !HOSTED_WORKSPACE, place: (server, auth) => lentMcp.place(server, { principal: sessionLendingPrincipal(auth), ...(auth.kind === "session" ? { session: auth.session.id } : {}), newest: true }) }));
 ROUTES.push(createSetupImportRoutes({ local: DESKTOP_MANAGED && !CLOUD_HOME && !HOSTED_WORKSPACE, cfg, mcpPolicyRefusal, persistMcpServers: persistAnnouncedMcpServers,
   mcpConfigBusy: mcpConfig.busy, grokHost: createGrokHandoff({ store, coordinator, markOutside: (threadId) => outsideLineage.mark(threadId), startTurn }), store, grokAssets: { apps: chatApps, workspace: workspaceDir } }));
+// 胡扯AI 定制：面板工具（自媒体 AI 团队的可视化能力包）。管理接口之外，工具在 manifest.json 的
+// services 里声明的本地服务由宿主接管：启动后自动拉起、探活、崩了重试、退出时收掉。
+const panelToolServices = createPanelToolServices({
+  dataDir: DATA_DIR,
+  tools: () => listPanelTools(),
+  enabled: () => new Set(store.bots.flatMap((bot) => bot.panelTools ?? [])),
+  hostUrl: `http://127.0.0.1:${PORT}`,
+});
+// 面板工具自己声明的 MCP 服务器：导入/启动时自动登记并启用，客户不用再照着手册填一遍。
+function ensurePanelToolMcp(reason: string): void {
+  const sync = panelToolMcpSync(listPanelTools(), (cfg.mcpServers ?? {}) as Record<string, unknown>);
+  if (!sync.added.length && !sync.enabled.length) return;
+  persistMcpServers(sync.next);
+  broadcast({ kind: "mcp.changed" });
+  console.log(`panel tools: mcp servers ${reason} — added ${sync.added.join(", ") || "-"}; enabled ${sync.enabled.join(", ") || "-"}`);
+}
+ensurePanelToolMcp("registered");
+ROUTES.push(createPanelToolRoutes({
+  store, wireBot, services: panelToolServices,
+  onToolsChanged: () => ensurePanelToolMcp("registered after an import"),
+  mayUse: (auth, botId) => ["chat", "edit"].includes(levelOf(auth, botId)),
+  invokeModel: async ({ botId, threadId, prompt, system, signal }) => {
+    const bot = store.bot(botId);
+    const task = threadId ? store.taskByThread(botId, threadId) : store.activeTask(botId);
+    if (!bot || (threadId && !task)) return { ok: false as const, status: 404 as const, error: "no such bot conversation" };
+    const selection = task?.modelSelection ?? bot.modelSelection;
+    if (!selection?.instanceId || !selection.model) return { ok: false as const, status: 409 as const, error: "this bot has no current model" };
+    if (hostedModels && !hostedModels.allows(selection)) return { ok: false as const, status: 403 as const, error: "this model is not assigned to the workspace" };
+    const instance = registry.get(selection.instanceId);
+    if (!instance?.enabled) return { ok: false as const, status: 503 as const, error: "this bot's current model is not connected" };
+    const writer = sideJobs.text("panel-tool", botId, { instance });
+    if (!writer || writer.via !== "engine") return { ok: false as const, status: 409 as const, error: "this bot's current model does not support direct text generation" };
+    const text = await writer.generateText(system ? `${system}\n\n${prompt}` : prompt, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(PANEL_TOOL_MODEL_TIMEOUT_MS)]),
+      timeoutMs: PANEL_TOOL_MODEL_TIMEOUT_MS,
+    });
+    return { ok: true as const, text, model: selection };
+  },
+}));
 // The Team map asks these three for what a bot is showing right now.
 const teamMapSurfaces = createTeamMapSurfaces({
   bots: () => store.bots,
@@ -12234,7 +12282,7 @@ const teamMapSurfaces = createTeamMapSurfaces({
   messages: (threadId) => store.messagesFor(threadId),
   botHasActiveTurn,
   phoneFor: (botId) => phoneLanes.serialFor(botId),
-  phoneReady: (serial) => sharedPhysicalPhones().known(serial),
+  phoneReady: async (serial) => sharedPhysicalPhones().known(serial),
   botBrowserTarget: (bot, threadId) => botBrowserTarget(bot, threadId),
   browserFrame: (target) => browserRuntime.previewFrame(target.session, () => relayFrame(target.spec as never, target.session), target.spec as never),
   phoneShot: (serial) => onDevice(serial, ["exec-out", "screencap", "-p"], true),
@@ -13073,6 +13121,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const bots = personalReach.peers(store.bots, sender, internalCapability.threadId)
           .map((b) => {
             const status = peerStatus(b.activity, b.busy);
+            // 胡扯AI 定制：面板工具能力随名册一起下发，list_capabilities 据此回答同事有哪些能力。
+            const tools = panelToolsForBot(b.panelTools);
             return {
               id: b.id,
               name: b.name,
@@ -13083,6 +13133,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               statusText: peerStatusWords(status),
               title: b.title || undefined,
               description: b.description || undefined,
+              ...(tools.length ? { panelTools: tools.map((tool) => ({ id: tool.id, name: tool.name, capabilities: tool.capabilities })) } : {}),
             };
           });
         return json(res, 200, { bots: [...bots, ...botLink.link.agents().filter((one) => linkedRoster.reaches(sender, one.id)), ...remoteHandoff.agents()], elsewhere: placesElsewhere.roster("tool", botLink.reaches) || undefined });
@@ -14827,10 +14878,12 @@ if (CLOUD_HOME) registerCloudPower(cloudPower = createCloudPower({ dataDir: DATA
   liveCall: () => liveCalls.current() !== null, computer: () => cloudComputerPower.awake() || boatLifecycleBusyBots.size > 0, nextDueAt: () => { const due = [routines?.nextDueAt() ?? null, proactive.brief.nextWakeAt(), botWaits.nextWakeAt(), checkBacks.nextDueAt(), botMoves?.nextLapseAt() ?? null, teamBoard.nextDueAt()].filter((at): at is number => at !== null); return due.length ? Math.min(...due) : null; },
   maintenance: () => workspaceMaintenance.active || providerFleetReloading || providerAuthSessions.active || browserEngineInstall !== null } }));
 
-botLink.start(); let pausedSent = starterAwake.paused().join(); store.onChange((change) => { if (change.type === "bot.deleted") botHolds.forget("bot", change.botId); if (change.type !== "bot" && change.type !== "bot.deleted") return; const paused = starterAwake.paused().join(); if (paused !== pausedSent) { pausedSent = paused; broadcast({ kind: "config", ...configStatus() }); } });
+botLink.start(); let pausedSent = starterAwake.paused().join(); store.onChange((change) => { if (change.type === "bot.deleted") { botHolds.forget("bot", change.botId); void panelToolServices.sync().catch(() => {}); } if (change.type !== "bot" && change.type !== "bot.deleted") return; const paused = starterAwake.paused().join(); if (paused !== pausedSent) { pausedSent = paused; broadcast({ kind: "config", ...configStatus() }); } });
 server.listen(PORT, listenHost(server), async () => {
   utilityParentPort?.seal(); companyRuntimeReady(); cloudHealth?.speed.ready(); signInTrace?.recover(); void tailnetShare.start(process.env); void lanShare.start();
   console.log(`openmausbot server on http://127.0.0.1:${PORT}`); publishListenUrl(server, DATA_DIR); launchListening(); startThreadRows(); // thread rows (registry-dual.ts): after listening, never on the way to it
+  // 面板工具声明的本地服务要等接口能应答了再拉，工具面板一打开就是热的；拉不起来只记日志，不影响宿主启动。
+  void panelToolServices.sync().catch((error) => console.warn("panel tools: could not start services", error));
   personWaits.boot(); handoffRequests.boot(); browserSweep.start(); startCloudTeamPolicy({ cloudHome: CLOUD_HOME, dataDir: DATA_DIR, managed: managedPolicy, sessions }); if (CLOUD_TEAM) { let rosterModels: { engine: string; id: string; label: string }[] = []; const readModels = () => void registry.describe({ known: true }).then((all) => { rosterModels = selectableInstances<SelectableInstance>(all).filter((one) => one.enabled !== false).flatMap((one) => one.models.options.filter((option) => !option.custom).map((option) => ({ engine: one.driverKind, id: option.id, label: option.label || option.id }))); }, () => {}); readModels(); setTeamModels(() => { readModels(); return rosterModels; }); } startCloudTeamRoster({ cloudHome: CLOUD_HOME, sessions }); moveFreeze.hold(() => appTriggers.start(), () => void appTriggers.stop()); startCloudHomeConnectedApps({ cloudHome: CLOUD_HOME !== null, dataDir: DATA_DIR, cloudGrant: CLOUD_ENV.OMB_CLOUD_CONNECTED_APPS_GRANT, ownKey: () => composio.connectionMode(cfg) === "self-hosted", apply: (access) => { composio.setManagedBrokerAccess(access); broadcast({ kind: "config", ...configStatus() }); } });
   void afterFirstEngineRead().then(() => { if (builtInBrowserEnabled(cfg)) chromeLauncher.start(); checkpointSeeds.start(); });
   followupsReady = true; afterLaunchSettles(() => engineUpdates.start());
@@ -14914,6 +14967,7 @@ const gracefulShutdown = createGracefulShutdown({
       memoryUpkeep.stop(); lendingMemory?.close();
       cacheKeepWarm.dispose(); warmSummaries.dispose();
       skillReview.stop();
+      void panelToolServices.stopAll();
       webhookIngress?.server.close(); webhookIngress?.socketServer?.close();
       tunnelListener?.close(); void tailnetShare.close(); void lanShare.close(); phoneRelay?.stop(); stopCloudHomeConnectedApps();
     },

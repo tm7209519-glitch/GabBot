@@ -139,7 +139,68 @@ React、ReactDOM、Lucide 通过主应用的 `/panel-tools/runtime.js` 共享，
 "styles": ["panel.css"]
 ```
 
-## 7. 使用当前 AI 员工的大模型
+## 7. 本地服务：工具自己声明怎么启动
+
+有些工具自带一个本地服务（项目中枢的 `127.0.0.1:8791`、采集的 `8790`、GEOFlow 的 `18080`）。这类工具不需要
+用户先去工程目录执行 `pnpm serve`：在 `manifest.json` 里声明它，宿主启动后会自动拉起、探活、崩了重试，
+宿主退出时一并收掉。宿主代码里没有第二个地方知道你的路径，换机器只改这份清单。
+
+```json
+"services": [
+  {
+    "id": "hub",
+    "command": "node",
+    "args": ["service/index.mjs"],
+    "cwd": "F:/project/project-hub",
+    "env": { "PORT": "8791" },
+    "readyUrl": "http://127.0.0.1:8791/",
+    "readyTimeoutMs": 20000
+  }
+]
+```
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 服务名，小写 kebab；面板和接口用它指代这个服务 |
+| `command` | 可执行程序：绝对路径、相对 `cwd` 的路径，或 PATH 上的命令（`node`、`pnpm`、`python`） |
+| `args` | 参数数组，不经过 shell |
+| `cwd` | 工作目录：相对工具安装目录，或绝对路径（独立工程）。缺省为工具安装目录 |
+| `env` | 追加在宿主环境变量之上；端口、数据目录写这里 |
+| `readyUrl` | 就绪探测地址（本机 http/https），能应答即视为就绪；不写则进程起来就算就绪 |
+| `readyTimeoutMs` | 就绪超时，默认 30000 毫秒；超时会收掉半启动的进程 |
+| `autoStart` | 默认 `true`；`false` 表示只在面板手动点启动时才拉起 |
+
+行为：
+
+- 只在工具正在使用时启动：已分配给某个助手，或 `defaultEnabled: true`。导入、分配、删除之后都会自动同步。
+- 崩溃最多重试 3 次（1s / 3s / 9s 退避），之后停在「失败」，等人点重试。
+- 日志在 `~/.openmausbot/logs/panel-tools/<工具>.<服务>.log`。
+- 面板用 `GET /api/panel-tools/services` 读状态，用
+  `POST /api/panel-tools/<工具>/services/<服务>/start|stop|restart` 手动重试（仅主人或管理员）。
+- 服务进程能读到 `OMB_PANEL_TOOL_ID`、`OMB_PANEL_TOOL_SERVICE`、`OMB_DATA_DIR`。
+
+服务代码不进工具包（工具包只收文本资源，上限 4 MB）：`cwd` 指向你自己的工程目录，服务和面板一起开发。
+
+### 自带 MCP 服务器：宿主自动登记
+
+工具的 `mcpServers` 只写名字时，宿主只会去 `config.mcpServers` 里找同名条目——找不到就一个工具都没有。
+把启动方式一起写进清单，宿主启动或导入后会自动登记并启用，客户不用再进设置页手填：
+
+```json
+"mcpEntries": [
+  {
+    "name": "project-hub",
+    "command": "node",
+    "args": ["F:/tools/project-hub/service/index.mjs", "--mcp"]
+  }
+]
+```
+
+- 只在注册表里**缺这条**时补上；已有条目一律不覆盖（客户手填的参数优先），被关掉的会重新启用。
+- 宿主代码不认 `cwd`：MCP 子进程跟着宿主的工作目录跑，脚本路径请写绝对路径。
+- 删掉工具后条目不会被自动清理（宿主分不清是不是客户手填的），需要时在设置页删。
+
+## 8. 使用当前 AI 员工的大模型
 
 工具不需要再单独配置模型厂商、Base URL 或 API Key。需要模型能力时，在 `manifest.json` 显式声明：
 
@@ -189,7 +250,7 @@ GEOFlow 的按钮或服务端任务入口只需要把待分析文本交给这个
 iframe 不接触主应用登录态：它通过 `postMessage` 请求宿主，宿主校验 iframe 的实际源、`window`、工具权限和助手分配后
 代发请求，结果只回发给同一个 iframe 源。
 
-## 8. 主应用侧验证
+## 9. 主应用侧验证
 
 只有修改主应用的加载、安装或管理机制时才需要执行这些检查：
 
@@ -201,6 +262,9 @@ pnpm build
 pnpm exec vitest run \
   server/panel-tool-package.test.ts \
   server/panel-tools.test.ts \
+  server/panel-tool-services.test.ts \
+  server/routes/panel-tools-model.test.ts \
+  server/routes/panel-tools-services.test.ts \
   src/panel-tools/zip.test.ts \
   scripts/testing/panel-tools.e2e.test.ts
 ```

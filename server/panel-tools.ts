@@ -31,6 +31,38 @@ export type PanelToolPosition = (typeof PANEL_TOOL_POSITIONS)[number];
 export const PANEL_TOOL_HOST_CAPABILITIES = ["model"] as const;
 export type PanelToolHostCapability = (typeof PANEL_TOOL_HOST_CAPABILITIES)[number];
 
+/**
+ * 面板工具自己的本地服务（可多个）。工具在 manifest 里声明它，宿主持有启动、探活与看护，
+ * 宿主代码里不出现任何工具的路径：换机器、换目录、换启动方式都只改工具自己的清单。
+ */
+export interface PanelToolService {
+  /** 服务名：小写 kebab，和工具 id 同一约定，用于状态查询与手动重试。 */
+  id: string;
+  /** 可执行程序：绝对路径、相对工具安装目录的路径，或 PATH 上的命令名（node、pnpm、python）。 */
+  command: string;
+  args: string[];
+  /** 工作目录：相对工具安装目录，或绝对路径（独立工程目录）。缺省为工具安装目录。 */
+  cwd?: string;
+  /** 追加到宿主环境变量之上的值；工具自己的端口、数据目录写在这里。 */
+  env: Record<string, string>;
+  /** 就绪探测地址（本机 http/https）。宿主在超时内轮询它，能应答即视为就绪。 */
+  readyUrl?: string;
+  /** 就绪探测超时，毫秒。 */
+  readyTimeoutMs: number;
+  /** 默认随宿主启动；false 表示只在面板手动点启动时才拉起。 */
+  autoStart: boolean;
+}
+
+/** 面板工具自带的 MCP 服务器：清单里写清楚怎么启动，宿主导入后自动登记并启用，客户不用手调。 */
+export interface PanelToolMcpEntry {
+  /** MCP 服务器名，与 manifest.mcpServers 里的名字一致。 */
+  name: string;
+  command: string;
+  args: string[];
+  /** 环境变量：追加在宿主环境之上。 */
+  env: Record<string, string>;
+}
+
 /** 一个已注册面板工具的运行时描述。 */
 export interface PanelTool {
   id: string;
@@ -42,6 +74,10 @@ export interface PanelTool {
   /** 胡扯AI 定制：iframe 型面板工具的入口 URL（http/https loopback）。与 entry 二选一；有 webUrl 时前端直接 iframe 嵌入该工具自己的 Web UI，不复刻界面。 */
   webUrl?: string;
   mcpServers: string[];
+  /** 自带 MCP 服务器的启动方式；宿主据此自动登记，不用人再进设置页添加。 */
+  mcpEntries?: PanelToolMcpEntry[];
+  /** 本地服务：宿主启动时自动拉起（见 server/panel-tool-services.ts）。 */
+  services?: PanelToolService[];
   /** 主应用代理能力；model 只允许无工具的文本生成，不暴露模型凭证。 */
   hostCapabilities?: PanelToolHostCapability[];
   /** React 型工具包的样式表（相对安装目录），按 codeHash 刷新。 */
@@ -54,6 +90,31 @@ export interface PanelTool {
   source: string;
 }
 
+/** 就绪探测只接受本机 HTTP(S) 地址：它由宿主在后台轮询，不该打到别处。 */
+const panelToolServiceSchema = z.object({
+  id: z.string().regex(PANEL_TOOL_ID),
+  command: z.string().trim().min(1).max(400),
+  args: z.array(z.string().max(2_000)).max(64).default([]),
+  cwd: z.string().trim().min(1).max(400).optional(),
+  env: z.record(z.string().max(200), z.string().max(8_000)).default({}),
+  readyUrl: z.string().url().max(2_048).refine((value) => /^https?:\/\//.test(value), "就绪地址必须是 http(s)").optional(),
+  readyTimeoutMs: z.number().int().min(1_000).max(300_000).default(30_000),
+  autoStart: z.boolean().default(true),
+}).strict();
+
+const PANEL_TOOL_SERVICES = z.array(panelToolServiceSchema).max(8).default([])
+  .refine((services) => new Set(services.map((service) => service.id)).size === services.length, "服务 id 不能重复");
+
+const panelToolMcpSchema = z.object({
+  name: z.string().regex(PANEL_TOOL_ID).max(64),
+  command: z.string().trim().min(1).max(400),
+  args: z.array(z.string().max(2_000)).max(64).default([]),
+  env: z.record(z.string().max(200), z.string().max(8_000)).default({}),
+}).strict();
+
+const PANEL_TOOL_MCP_ENTRIES = z.array(panelToolMcpSchema).max(8).default([])
+  .refine((entries) => new Set(entries.map((entry) => entry.name)).size === entries.length, "MCP 服务器名不能重复");
+
 const panelToolSchema = z.object({
   id: z.string().regex(PANEL_TOOL_ID),
   name: z.string().trim().min(1).max(100),
@@ -64,6 +125,8 @@ const panelToolSchema = z.object({
   webUrl: z.string().url().max(2048).optional(),
   styles: z.array(z.string().regex(SAFE_FILE).max(100)).max(8).optional(),
   mcpServers: z.array(z.string()).max(64),
+  mcpEntries: PANEL_TOOL_MCP_ENTRIES,
+  services: PANEL_TOOL_SERVICES,
   hostCapabilities: z.array(z.enum(PANEL_TOOL_HOST_CAPABILITIES)).max(PANEL_TOOL_HOST_CAPABILITIES.length).default([]),
   position: z.enum(PANEL_TOOL_POSITIONS),
   codeHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -85,6 +148,8 @@ const manifestSchema = z.object({
   webUrl: z.string().url().max(2048).optional(),
   styles: z.array(z.string().regex(SAFE_FILE).max(100)).max(8).default([]),
   mcpServers: z.array(z.string()).max(64).default([]),
+  mcpEntries: PANEL_TOOL_MCP_ENTRIES,
+  services: PANEL_TOOL_SERVICES,
   hostCapabilities: z.array(z.enum(PANEL_TOOL_HOST_CAPABILITIES)).max(PANEL_TOOL_HOST_CAPABILITIES.length).default([]),
   position: z.enum(PANEL_TOOL_POSITIONS).default("before-computer"),
   defaultEnabled: z.boolean().default(false),

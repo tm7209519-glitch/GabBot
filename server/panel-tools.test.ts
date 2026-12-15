@@ -90,6 +90,25 @@ describe("面板工具注册表", () => {
     expect(validateManifest({ ...raw, hostCapabilities: ["filesystem"] }, "geoflow").ok).toBe(false);
   });
 
+  it("声明本地服务时校验启动命令、就绪地址与服务名", () => {
+    const raw = { name: "项目中枢", version: "0.2.2", description: "项目流程管理台。", capabilities: ["project-management"], entry: "panel.js" };
+    const withService = (service: Record<string, unknown>) => ({ ...raw, services: [service] });
+    expect(validateManifest(raw, "project-hub")).toMatchObject({ ok: true, manifest: { services: [] } });
+
+    const declared = validateManifest(withService({
+      id: "hub", command: "node", args: ["service/index.mjs"], cwd: "F:/project/project-hub", readyUrl: "http://127.0.0.1:8791/",
+    }), "project-hub");
+    expect(declared.ok).toBe(true);
+    expect(declared.ok && declared.manifest.services[0]).toMatchObject({
+      id: "hub", command: "node", args: ["service/index.mjs"], env: {}, readyTimeoutMs: 30_000, autoStart: true,
+    });
+
+    expect(validateManifest(withService({ id: "hub", command: "node", readyUrl: "file:///etc/passwd" }), "project-hub").ok).toBe(false);
+    expect(validateManifest(withService({ id: "hub", command: "node", unknownField: true }), "project-hub").ok).toBe(false);
+    expect(validateManifest(withService({ id: "Hub", command: "node" }), "project-hub").ok).toBe(false);
+    expect(validateManifest({ ...raw, services: [{ id: "hub", command: "node" }, { id: "hub", command: "pnpm" }] }, "project-hub").ok).toBe(false);
+  });
+
   it("panelToolIdError 拒绝非法 id", () => {
     expect(panelToolIdError("lead-harvest")).toBeNull();
     expect(panelToolIdError("LeadHarvest")).toBeTruthy();
